@@ -45,7 +45,6 @@ The Colorado 14ers MCP Server is a specialized tool that connects ChatGPT to a r
 - Temperature, wind speed, and wind direction
 - Detailed weather descriptions with visual indicators
 - Best day recommendations based on weather conditions
-- Weather emoji indicators (☀️ sunny, ⛅ partly sunny, ☁️ cloudy, 💨 windy, 🌫️ foggy, 🌧️ rain, ❄️ snow, ⛈️ storms)
 
 ## Interactive Widgets
 
@@ -112,24 +111,3 @@ The server connects to a comprehensive PostgreSQL database containing:
 - **Weather Checking**: "What's the weather forecast for Mt. Elbert this weekend?"
 - **Mountain Research**: "Tell me about Longs Peak and show me its routes"
 - **Adventure Planning**: "Find the easiest routes for beginners in the Front Range"
-
-## Mobile Responsiveness
-
-All widgets are fully optimized for mobile devices:
-- **Compact layouts**: Reduced padding, smaller icons, and optimized spacing on mobile screens
-- **Scrollable content**: Content sections are scrollable when needed, ensuring all information is accessible
-- **Touch-friendly**: Larger touch targets and optimized button sizes for mobile interaction
-- **Adaptive sizing**: Text, images, and UI elements automatically adjust for smaller screens
-- **Fixed heights**: Widgets maintain consistent heights while content adapts to screen size
-
-## Smart Response Formatting
-
-The server is optimized to provide concise, value-added responses that complement the visual widgets:
-- **Brief insights**: LLM responses focus on recommendations and insights rather than repeating widget data
-- **Personalized recommendations**: Route suggestions based on user experience level (beginner, intermediate, advanced)
-- **Weather recommendations**: Clear "Recommendation of the Day" identifying the best climbing conditions
-- **Actionable advice**: Practical guidance for planning climbs based on conditions and route difficulty
-
-## Integration
-
-This MCP server is designed to work seamlessly with ChatGPT Apps, providing natural language access to Colorado 14ers data. Users can ask questions in plain English, and the server intelligently routes queries to the appropriate tools, returning both concise text responses with actionable insights and interactive visual widgets.
