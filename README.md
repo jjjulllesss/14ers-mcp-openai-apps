@@ -167,3 +167,9 @@ uv run --frozen python scripts/check-preview.py \
 The check exercises four MCP schemas and widgets, verifies asset integrity and
 CORS, and calls the database and NWS. For a Git-triggered build that still
 references Supabase bundles, omit `--alpic-assets`.
+
+The MCP SDK 2.x migration branch supports both protocol revisions with
+stateless HTTP. Run the same check with `--protocol legacy` to exercise the
+client handshake and with `--protocol 2026-07-28` to exercise the new
+request format. Run without the flag to exercise discovery. If you deploy to a
+custom host outside Alpic, set `MCP_ALLOWED_HOSTS` to its exact hostname.
