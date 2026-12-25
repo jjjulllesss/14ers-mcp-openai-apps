@@ -487,8 +487,9 @@ def _tool_meta(widget: MountainsWidget) -> Dict[str, Any]:
         "openai/outputTemplate": widget.template_uri,
         "openai/toolInvocation/invoking": widget.invoking,
         "openai/toolInvocation/invoked": widget.invoked,
-        "openai/widgetAccessible": widget.callable_from_widget,
     }
+    if widget.callable_from_widget:
+        meta["openai/widgetAccessible"] = True
     if widget.mime_type == MCP_APP_MIME_TYPE:
         audiences = ["model", "app"] if widget.callable_from_widget else ["model"]
         meta["ui"] = {"resourceUri": widget.template_uri, "visibility": audiences}
@@ -1156,6 +1157,7 @@ async def _list_tools() -> List[types.Tool]:
             },
             meta=_tool_meta(widget),
             annotations={
+                "title": "Get Mountains",
                 "destructiveHint": False,
                 "openWorldHint": False,
                 "readOnlyHint": True,
@@ -1235,6 +1237,7 @@ async def _list_tools() -> List[types.Tool]:
             },
             meta=_tool_meta(routes_widget),
             annotations={
+                "title": "Get Routes",
                 "destructiveHint": False,
                 "openWorldHint": False,
                 "readOnlyHint": True,
@@ -1264,6 +1267,7 @@ async def _list_tools() -> List[types.Tool]:
             },
             meta=_tool_meta(mountain_info_widget),
             annotations={
+                "title": "Get Mountain Information",
                 "destructiveHint": False,
                 "openWorldHint": False,
                 "readOnlyHint": True,
@@ -1287,6 +1291,7 @@ async def _list_tools() -> List[types.Tool]:
             },
             meta=_tool_meta(weather_widget),
             annotations={
+                "title": "Get Weather",
                 "destructiveHint": False,
                 "openWorldHint": True,
                 "readOnlyHint": True,
