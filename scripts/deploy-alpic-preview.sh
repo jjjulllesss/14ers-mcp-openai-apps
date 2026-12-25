@@ -21,8 +21,10 @@ elif [[ $# == 0 ]]; then
         printf 'Alpic CLI authentication required. Run alpic login or configure ALPIC_API_KEY.\n' >&2
         exit 1
     fi
-    payload=$(mktemp -d)
-    trap 'rm -rf -- "$payload"' EXIT
+    staging_root=$(mktemp -d)
+    trap 'rm -rf -- "$staging_root"' EXIT
+    payload="$staging_root/source"
+    mkdir -m 755 "$payload"
     stage_only=false
 else
     printf 'Usage: %s [--stage EMPTY_DIRECTORY]\n' "$0" >&2
@@ -41,7 +43,7 @@ sed '/^assets\/\*\.js$/d; /^assets\/\*\.css$/d' "$payload/.gitignore" > "$payloa
 mv "$payload/.gitignore.tmp" "$payload/.gitignore"
 (
     cd "$root"
-    ALPIC_HOST="$preview_host" WIDGET_OUTPUT_DIR="$payload/assets" \
+    env -u ALPIC_API_KEY ALPIC_HOST="$preview_host" WIDGET_OUTPUT_DIR="$payload/assets" \
         node node_modules/tsx/dist/cli.mjs build-all.mts --alpic
 )
 
