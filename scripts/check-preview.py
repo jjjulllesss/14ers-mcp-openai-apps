@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from mcp import Client
+from mcp.types import Implementation
 
 
 class WidgetAssets(HTMLParser):
@@ -24,9 +25,15 @@ class WidgetAssets(HTMLParser):
             self.entries[attrs["href"]] = attrs.get("integrity")
 
 
-async def check(endpoint, require_alpic_assets, check_weather, protocol):
+async def check(endpoint, require_alpic_assets, check_weather, protocol, alpic_openai_client):
+    client_info = (
+        Implementation(name="openai-mcp-14ers-preview-check", version="1.0")
+        if alpic_openai_client else None
+    )
     async with httpx.AsyncClient(timeout=20, follow_redirects=False) as http:
-        async with Client(endpoint, mode=protocol, read_timeout_seconds=20) as mcp:
+        async with Client(endpoint, mode=protocol, read_timeout_seconds=20, client_info=client_info) as mcp:
+            if alpic_openai_client and protocol == "auto":
+                assert mcp.protocol_version == "2026-07-28", "Modern discovery fell back to legacy MCP."
             tools = {tool.name: tool for tool in (await mcp.list_tools()).tools}
             cases = {
                 "get_mountains": ({"name_search": "Mount Elbert"}, "mountains"),
@@ -80,5 +87,9 @@ if __name__ == "__main__":
     parser.add_argument("--alpic-assets", action="store_true", help="Require same-host /assets URLs")
     parser.add_argument("--weather", action="store_true", help="Also make a live NWS forecast call")
     parser.add_argument("--protocol", choices=("auto", "legacy", "2026-07-28"), default="auto")
+    parser.add_argument(
+        "--alpic-openai-client", action="store_true",
+        help="Exercise Alpic's documented openai-mcp-prefixed client path",
+    )
     args = parser.parse_args()
-    asyncio.run(check(args.endpoint, args.alpic_assets, args.weather, args.protocol))
+    asyncio.run(check(args.endpoint, args.alpic_assets, args.weather, args.protocol, args.alpic_openai_client))

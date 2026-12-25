@@ -171,5 +171,9 @@ references Supabase bundles, omit `--alpic-assets`.
 The MCP SDK 2.x migration branch supports both protocol revisions with
 stateless HTTP. Run the same check with `--protocol legacy` to exercise the
 client handshake and with `--protocol 2026-07-28` to exercise the new
-request format. Run without the flag to exercise discovery. If you deploy to a
-custom host outside Alpic, set `MCP_ALLOWED_HOSTS` to its exact hostname.
+request format. For the Alpic preview, add `--alpic-openai-client` to the
+modern check. [Alpic's gateway](https://docs.alpic.ai/build-deploy/endpoints#supported-mcp-protocol-versions)
+enables the new revision only for clients named with the `openai-mcp` prefix.
+With `--protocol auto --alpic-openai-client`, the check verifies discovery
+selects the new revision. For custom hosts outside Alpic, set
+`MCP_ALLOWED_HOSTS` to the exact hostname.
