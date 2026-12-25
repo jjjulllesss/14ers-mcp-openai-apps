@@ -1,8 +1,8 @@
 node_modules/
 dist/
-# Ignore built/hashed assets (files with hash numbers like mountains-9252.js)
-assets/*-[0-9]*.js
-assets/*-[0-9]*.css
+# Ignore compiled widget bundles.
+assets/*.js
+assets/*.css
 assets/*-[0-9]*.html
 # Keep non-hashed HTML template files (mountains.html, mountain-info.html)
 !assets/mountains.html
@@ -35,5 +35,4 @@ DEV_GUIDE.md
 config.json
 dev.mjs
 ngrok.yml.example
-upload-to-supabase.mjs
 

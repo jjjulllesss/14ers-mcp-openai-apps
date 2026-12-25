@@ -1,3 +1,4 @@
+import { openRoute, useWidget } from "../widget-bridge";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ShimmerText } from "@openai/apps-sdk-ui/components/ShimmerText";
@@ -77,66 +78,20 @@ interface WidgetState {
   weather?: WeatherData;
 }
 
-function waitForToolOutput(maxAttempts = 40, interval = 250): Promise<ToolOutput> {
-  return new Promise((resolve, reject) => {
-    // First, check immediately (data might already be available)
-    if ((window as any).openai?.toolOutput) {
-      resolve((window as any).openai.toolOutput);
-      return;
-    }
-
-    let attempts = 0;
-
-    const checkForData = () => {
-      attempts++;
-
-      if ((window as any).openai?.toolOutput) {
-        resolve((window as any).openai.toolOutput);
-        return;
-      }
-
-      if (attempts >= maxAttempts) {
-        reject(new Error("Tool output not available after waiting"));
-        return;
-      }
-
-      setTimeout(checkForData, interval);
-    };
-
-    // Start polling after initial check
-    setTimeout(checkForData, interval);
-  });
-}
-
 function App() {
-  const [mountain, setMountain] = useState<Mountain | null>(null);
-  const [routeCount, setRouteCount] = useState<number>(0);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const { app, data, error, isLoading } = useWidget<ToolOutput>("Mountain Information");
+  const mountain = data?.mountain ?? null;
+  const routeCount = data?.route_count ?? 0;
   const [viewMode, setViewMode] = useState<ViewMode>("info");
   const [routes, setRoutes] = useState<Route[]>([]);
   const [weather, setWeather] = useState<WeatherData | null>(null);
-  const [isLoadingTool, setIsLoadingTool] = useState<boolean>(false);
-
-  // Load initial data from toolOutput
-  useEffect(() => {
-    setIsLoading(true);
-    waitForToolOutput()
-      .then((data) => {
-        setMountain(data.mountain || null);
-        setRouteCount(data.route_count || 0);
-        setIsLoading(false);
-      })
-      .catch((error) => {
-        console.warn("Tool output not available:", error);
-        setMountain(null);
-        setIsLoading(false);
-      });
-  }, []);
+  const [isLoadingTool, setIsLoadingTool] = useState(false);
+  const [toolError, setToolError] = useState<string>();
 
   // Load widget state from setWidgetState if available
   useEffect(() => {
     // Check if there's persisted widget state
-    const savedState = (window as any).openai?.widgetState as WidgetState | undefined;
+    const savedState = window.openai?.widgetState as WidgetState | undefined;
     if (savedState) {
       if (savedState.viewMode === "routes" && savedState.routes) {
         setViewMode("routes");
@@ -237,11 +192,14 @@ function App() {
 
   // Function to go back to info view
   const goBackToInfo = () => {
+    setToolError(undefined);
     setViewMode("info");
     if (window.openai?.setWidgetState) {
       window.openai.setWidgetState({ viewMode: "info" });
     }
   };
+
+  if (error) return <p role="status" className="p-4 text-sm">{error}</p>;
 
   if (isLoading) {
     return (
@@ -433,7 +391,9 @@ function App() {
                           className="text-xs sm:text-sm"
                           onClick={() => {
                             if (route.route_url) {
-                              window.open(route.route_url, "_blank", "noopener,noreferrer");
+                              void openRoute(app, route.route_url).catch(() => {
+                                console.warn("Couldn't open the route link.");
+                              });
                             }
                           }}
                         >
@@ -656,19 +616,22 @@ function App() {
               </div>
             </div>
             <div className="flex flex-col gap-1 sm:gap-2">
-              <div
-                className="text-2xl sm:text-3xl font-bold text-orange-600 cursor-pointer hover:text-orange-700 transition-colors"
+              <button
+                type="button"
+                disabled={!app || isLoadingTool}
+                className="self-start text-2xl sm:text-3xl font-bold text-orange-600 hover:text-orange-700 transition-colors disabled:opacity-50"
                 onClick={async () => {
-                  if (mountain?.name && window.openai?.callTool) {
+                  if (app && !isLoadingTool) {
                     setIsLoadingTool(true);
+                    setToolError(undefined);
                     try {
-                      const result = await window.openai.callTool("get_mountain_routes", {
-                        mountain_name: mountain.name,
+                      const result = await app.callServerTool({
+                        name: "get_mountain_routes",
+                        arguments: { mountain_name: mountain.name },
                       });
-                      // Use the return value from callTool
-                      // The result might be in structuredContent or directly in result
-                      const routesData = (result as any)?.structuredContent?.routes || (result as any)?.routes;
-                      if (routesData && Array.isArray(routesData)) {
+                      if (result.isError) throw new Error("Tool call failed");
+                      const routesData = result.structuredContent?.routes as Route[] | undefined;
+                      if (Array.isArray(routesData) && routesData.length > 0) {
                         setRoutes(routesData);
                         setViewMode("routes");
                         // Persist state using setWidgetState
@@ -678,9 +641,11 @@ function App() {
                             routes: routesData,
                           });
                         }
+                      } else {
+                        setToolError("No routes found for this mountain.");
                       }
-                    } catch (error) {
-                      console.error("Failed to call get_mountain_routes:", error);
+                    } catch {
+                      setToolError("Couldn't load routes. Please try again.");
                     } finally {
                       setIsLoadingTool(false);
                     }
@@ -689,7 +654,7 @@ function App() {
                 title="Click to see route details"
               >
                 {routeCount}
-              </div>
+              </button>
               <div className="text-[10px] sm:text-xs uppercase tracking-wider text-black/60 font-semibold">
                 Routes
               </div>
@@ -698,17 +663,19 @@ function App() {
               <Button
                 color="primary"
                 block
+                disabled={!app || isLoadingTool}
                 className="text-xs sm:text-sm"
                 onClick={async () => {
-                  if (mountain?.name && window.openai?.callTool) {
+                  if (app && !isLoadingTool) {
                     setIsLoadingTool(true);
+                    setToolError(undefined);
                     try {
-                      const result = await window.openai.callTool("get_mountain_weather", {
-                        mountain_name: mountain.name,
+                      const result = await app.callServerTool({
+                        name: "get_mountain_weather",
+                        arguments: { mountain_name: mountain.name },
                       });
-                      // Use the return value from callTool
-                      // The result might be in structuredContent or directly in result
-                      const weatherData = (result as any)?.structuredContent?.weather || (result as any)?.weather;
+                      if (result.isError) throw new Error("Tool call failed");
+                      const weatherData = result.structuredContent?.weather as WeatherData | undefined;
                       if (weatherData) {
                         setWeather(weatherData);
                         setViewMode("weather");
@@ -719,9 +686,11 @@ function App() {
                             weather: weatherData,
                           });
                         }
+                      } else {
+                        setToolError("No forecast is available for this mountain.");
                       }
-                    } catch (error) {
-                      console.error("Failed to call get_mountain_weather:", error);
+                    } catch {
+                      setToolError("Couldn't load weather. Please try again.");
                     } finally {
                       setIsLoadingTool(false);
                     }
@@ -731,6 +700,7 @@ function App() {
                 Check Weather
               </Button>
             </div>
+            {toolError && <p role="status" className="col-span-2 text-sm">{toolError}</p>}
           </div>
         </div>
       </div>

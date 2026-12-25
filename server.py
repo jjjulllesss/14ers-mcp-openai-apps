@@ -4,7 +4,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Awaitable, Callable, Dict, List, Tuple, Optional, Any, Literal
-import traceback
+import logging
+import re
 
 import mcp.types as types
 from fastmcp import FastMCP
@@ -23,16 +24,29 @@ class MountainsWidget:
     template_uri: str
     invoking: str
     invoked: str
-    html: str
+    component: str
+    description: str
+    extra_asset_origins: tuple[str, ...] = ()
+    display_modes: tuple[str, ...] = ("inline",)
+    callable_from_widget: bool = False
+
+    @property
+    def html(self) -> str:
+        return _load_widget_html(self.component)
+
+    @property
+    def mime_type(self) -> str:
+        if WIDGET_ASSET_ORIGIN.search(self.html):
+            return MCP_APP_MIME_TYPE
+        return LEGACY_WIDGET_MIME_TYPE
 
 
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
-MIME_TYPE = "text/html+skybridge"
-
-# Ensure assets directory exists
-if not ASSETS_DIR.exists():
-    ASSETS_DIR.mkdir(parents=True, exist_ok=True)
-
+MCP_APP_MIME_TYPE = "text/html;profile=mcp-app"
+LEGACY_WIDGET_MIME_TYPE = "text/html+skybridge"
+WIDGET_ASSET_ORIGIN = re.compile(r'<meta name="mcp-app-assets" content="([^"]+)">')
+SUPABASE_ORIGIN = "https://kxvaohpqmhdtptwnaoyb.supabase.co"
+LOGGER = logging.getLogger(__name__)
 
 @lru_cache(maxsize=None)
 def _load_widget_html(component_name: str) -> str:
@@ -56,7 +70,10 @@ widget = MountainsWidget(
     template_uri="ui://widget/mountains.html",
     invoking="Searching for mountains...",
     invoked="Found mountains",
-    html=_load_widget_html("mountains"),
+    component="mountains",
+    description="Browse Colorado 14ers on a topographic map and select a peak.",
+    extra_asset_origins=("https://basemap.nationalmap.gov",),
+    display_modes=("inline", "fullscreen"),
 )
 
 mountain_info_widget = MountainsWidget(
@@ -65,7 +82,9 @@ mountain_info_widget = MountainsWidget(
     template_uri="ui://widget/mountain-info.html",
     invoking="Loading mountain information...",
     invoked="Mountain information loaded",
-    html=_load_widget_html("mountain-info"),
+    component="mountain-info",
+    description="Inspect a peak and open its routes or weather forecast.",
+    extra_asset_origins=("https://api.weather.gov",),
 )
 
 routes_widget = MountainsWidget(
@@ -74,7 +93,9 @@ routes_widget = MountainsWidget(
     template_uri="ui://widget/routes.html",
     invoking="Loading routes...",
     invoked="Routes loaded",
-    html=_load_widget_html("routes"),
+    component="routes",
+    description="Compare climbing routes, distances, elevation gain, and difficulty.",
+    callable_from_widget=True,
 )
 
 weather_widget = MountainsWidget(
@@ -83,7 +104,10 @@ weather_widget = MountainsWidget(
     template_uri="ui://widget/weather.html",
     invoking="Loading weather forecast...",
     invoked="Weather forecast loaded",
-    html=_load_widget_html("weather"),
+    component="weather",
+    description="Browse National Weather Service forecast periods for a peak.",
+    extra_asset_origins=("https://api.weather.gov",),
+    callable_from_widget=True,
 )
 
 
@@ -147,29 +171,17 @@ def _get_db_connection():
             port=config["port"],
             dbname=config["dbname"],
         )
-        print("Connection successful!")
         yield connection
-    except Exception as e:
-        print(f"Database connection error: {e}")
-        raise
     finally:
         if connection:
             connection.close()
-            print("Connection closed.")
 
 
 def _execute_query(query: str, params: Optional[List[Any]] = None) -> List[Tuple]:
     """Execute a SQL query and return the results. Handles connection management."""
-    try:
-        with _get_db_connection() as connection:
-            cursor = connection.cursor()
-            cursor.execute(query, params or [])
-            results = cursor.fetchall()
-            cursor.close()
-            return results
-    except Exception as e:
-        print(f"Query execution error: {e}")
-        raise
+    with _get_db_connection() as connection, connection.cursor() as cursor:
+        cursor.execute(query, params or [])
+        return cursor.fetchall()
 
 
 # Constants for mountains query
@@ -454,12 +466,33 @@ def _resource_description(widget: MountainsWidget) -> str:
 
 
 def _tool_meta(widget: MountainsWidget) -> Dict[str, Any]:
-    return {
+    meta = {
         "openai/outputTemplate": widget.template_uri,
         "openai/toolInvocation/invoking": widget.invoking,
         "openai/toolInvocation/invoked": widget.invoked,
-        "openai/widgetAccessible": True,
-        "openai/resultCanProduceWidget": True,
+        "openai/widgetAccessible": widget.callable_from_widget,
+    }
+    if widget.mime_type == MCP_APP_MIME_TYPE:
+        audiences = ["model", "app"] if widget.callable_from_widget else ["model"]
+        meta["ui"] = {"resourceUri": widget.template_uri, "visibility": audiences}
+    return meta
+
+
+def _resource_meta(widget: MountainsWidget, html: str) -> Dict[str, Any]:
+    asset_origin = WIDGET_ASSET_ORIGIN.search(html)
+    origins = {SUPABASE_ORIGIN, *widget.extra_asset_origins}
+    if asset_origin:
+        origins.add(asset_origin[1])
+    domain = os.environ.get("MCP_WIDGET_DOMAIN", "https://14ers.alpic.live")
+    return {
+        "ui": {
+            "domain": domain,
+            "csp": {"connectDomains": [], "resourceDomains": sorted(origins)},
+            "availableDisplayModes": list(widget.display_modes),
+        },
+        "openai/widgetDescription": widget.description,
+        "openai/widgetCSP": {"connect_domains": [], "resource_domains": sorted(origins)},
+        "openai/ui": {"availableDisplayModes": list(widget.display_modes)},
     }
 
 
@@ -526,8 +559,6 @@ async def _query_mountains(arguments: Dict) -> types.CallToolResult:
     
     query += ";"
     
-    print(f"Executing query: {query}")
-    print(f"Query parameters: {params}")
 
     # Execute query
     try:
@@ -550,10 +581,7 @@ async def _query_mountains(arguments: Dict) -> types.CallToolResult:
             # Convert results to structured format for the widget
             mountains_data = [_mountains_row_to_dict(row) for row in results]
             
-            # Add presentation format instructions to structured content
             structured_content = {"mountains": mountains_data}
-            if len(results) > 1:
-                structured_content["formatting_instructions"] = "Keep your response brief. Do not repeat the mountain data (name, elevation, rank, etc.) as it's already displayed in the widget. Instead, focus on insights: highlight interesting patterns or notable mountains, suggest which mountains might be best for different skill levels, and recommend next steps. After showing results, suggest checking details for a specific mountain, finding routes, or checking weather for the summit."
             
             meta = _tool_invocation_meta(widget)
             
@@ -563,9 +591,9 @@ async def _query_mountains(arguments: Dict) -> types.CallToolResult:
                 _meta=meta,
             )
 
-    except Exception as e:
-        error_msg = f"Failed to query mountains: {e}"
-        print(error_msg)
+    except Exception as exc:
+        error_msg = "Failed to query mountains."
+        LOGGER.warning("%s (%s)", error_msg, type(exc).__name__)
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=error_msg)],
             isError=True,
@@ -644,8 +672,6 @@ async def _query_mountain_routes(arguments: Dict) -> types.CallToolResult:
     
     query += ";"
     
-    print(f"Executing query: {query}")
-    print(f"Query parameters: {params}")
 
     # Execute query
     try:
@@ -685,10 +711,7 @@ async def _query_mountain_routes(arguments: Dict) -> types.CallToolResult:
             # Convert results to structured format
             routes_data = [_routes_row_to_dict(row) for row in sorted_results]
             
-            # Add presentation format instructions to structured content
             structured_content = {"routes": routes_data}
-            if len(results) > 1:
-                structured_content["formatting_instructions"] = "Keep your response brief. Do not repeat route details (name, difficulty, distance, elevation gain, etc.) as they're already displayed in the widget. Instead, provide personalized route recommendations: suggest the best route based on the user's experience level (beginner, intermediate, advanced), briefly explain why it's a good choice, and warn about routes that may be too challenging. After showing routes, suggest checking weather for the summit with get_mountain_weather if not already done."
             
             meta = _tool_invocation_meta(routes_widget)
             
@@ -698,9 +721,9 @@ async def _query_mountain_routes(arguments: Dict) -> types.CallToolResult:
                 _meta=meta,
             )
 
-    except Exception as e:
-        error_msg = f"Failed to query routes: {e}"
-        print(error_msg)
+    except Exception as exc:
+        error_msg = "Failed to query routes."
+        LOGGER.warning("%s (%s)", error_msg, type(exc).__name__)
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=error_msg)],
             isError=True,
@@ -720,8 +743,6 @@ async def _get_mountain_info(arguments: Dict) -> types.CallToolResult:
         
         query += " LIMIT 1;"
         
-        print(f"Executing query: {query}")
-        print(f"Query parameters: {params}")
         
         mountain_results = _execute_query(query, params)
         
@@ -760,12 +781,6 @@ async def _get_mountain_info(arguments: Dict) -> types.CallToolResult:
             "route_count": route_count,
         }
         
-        # Add formatting instructions
-        # Note: mountain_url is already in mountain_data, and description should be included if present
-        formatting_instructions = "Keep your response brief. Do not repeat the mountain information (name, elevation, rank, county, etc.) as it's already displayed in the widget. Instead, focus on insights: share interesting facts about the peak, explain what makes it special or challenging, and provide context about its significance. Include the description of the peak if provided in the mountain data. Add the link for more information if mountain_url is available. Do not add any other media (images, videos, etc.) in the answer. Do not guess or make up route information - always use the get_mountain_routes tool to get actual route data. After presenting the information, propose to get recommendation for the routes or the weather for the summit."
-        
-        widget_data["formatting_instructions"] = formatting_instructions
-        
         # Get the mountain info widget
         mountain_info_widget = WIDGETS_BY_ID.get("mountain-info")
         meta = _tool_invocation_meta(mountain_info_widget) if mountain_info_widget else {}
@@ -776,9 +791,9 @@ async def _get_mountain_info(arguments: Dict) -> types.CallToolResult:
             _meta=meta,
         )
         
-    except Exception as e:
-        error_msg = f"Failed to get mountain information: {e}"
-        print(error_msg)
+    except Exception as exc:
+        error_msg = "Failed to get mountain information."
+        LOGGER.warning("%s (%s)", error_msg, type(exc).__name__)
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=error_msg)],
             isError=True,
@@ -796,8 +811,6 @@ async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
         query = f"SELECT {_MOUNTAINS_SELECT_FIELDS} FROM mountains WHERE mountain_name ILIKE %s LIMIT 1;"
         params = [f"%{mountain_name}%"]
         
-        print(f"Executing query: {query}")
-        print(f"Query parameters: {params}")
         
         mountain_results = _execute_query(query, params)
         
@@ -829,7 +842,7 @@ async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
             lat = float(lat)
             lon = float(lon)
         except (ValueError, TypeError) as e:
-            print(f"Weather request failed: Invalid coordinate format for mountain '{actual_mountain_name}': {e}")
+            LOGGER.warning("Weather request failed: Invalid coordinate format for mountain '{actual_mountain_name}' (%s)", type(e).__name__)
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text=f"Error: Invalid coordinates for mountain '{actual_mountain_name}'.")],
                 isError=True,
@@ -854,7 +867,7 @@ async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
         print(f"Weather request started for mountain: {actual_mountain_name} at coordinates ({lat}, {lon}) -> rounded to ({lat_rounded}, {lon_rounded})")
         
         try:
-            async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+            async with httpx.AsyncClient(timeout=30.0) as client:
                 print(f"Making NWS points API request: {points_url}")
                 try:
                     points_response = await client.get(points_url, headers=NWS_HEADERS)
@@ -863,9 +876,9 @@ async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
                     try:
                         points_data = points_response.json()
                     except (ValueError, KeyError) as e:
-                        print(f"Error parsing NWS points API JSON response: {e}")
+                        LOGGER.warning("Error parsing NWS points API JSON response (%s)", type(e).__name__)
                         return types.CallToolResult(
-                            content=[types.TextContent(type="text", text=f"Error: Invalid JSON response from NWS API: {str(e)}")],
+                            content=[types.TextContent(type="text", text="Error: Invalid JSON response from NWS API.")],
                             isError=True,
                         )
                 except httpx.HTTPStatusError as e:
@@ -880,31 +893,36 @@ async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
                         isError=True,
                     )
                 except httpx.RequestError as e:
-                    print(f"Network error connecting to NWS points API: {e}")
+                    LOGGER.warning("Network error connecting to NWS points API (%s)", type(e).__name__)
                     return types.CallToolResult(
-                        content=[types.TextContent(type="text", text=f"Error: Network error connecting to NWS API: {str(e)}")],
+                        content=[types.TextContent(type="text", text="Error: Network error connecting to NWS API.")],
                         isError=True,
                     )
                 except Exception as e:
-                    print(f"Unexpected error getting weather grid point: {e}")
+                    LOGGER.warning("Unexpected error getting weather grid point (%s)", type(e).__name__)
                     return types.CallToolResult(
-                        content=[types.TextContent(type="text", text=f"Error: Unexpected error getting weather grid point: {str(e)}")],
+                        content=[types.TextContent(type="text", text="Error: Unexpected error getting weather grid point.")],
                         isError=True,
                     )
                 
                 # Get the forecast URL from the points data
                 try:
-                    forecast_url = points_data['properties']['forecast']
-                    print(f"Forecast URL extracted: {forecast_url}")
-                except KeyError:
-                    print("Error: Forecast URL not found in NWS points API response")
+                    forecast_url = httpx.URL(points_data["properties"]["forecast"])
+                    if (
+                        forecast_url.scheme != "https"
+                        or forecast_url.host != "api.weather.gov"
+                        or forecast_url.port not in (None, 443)
+                        or forecast_url.userinfo
+                    ):
+                        raise ValueError("Unexpected NWS forecast origin")
+                except (KeyError, TypeError, ValueError, httpx.InvalidURL):
+                    LOGGER.warning("NWS points response had no trusted forecast URL")
                     return types.CallToolResult(
-                        content=[types.TextContent(type="text", text="Error: Invalid response from NWS API - forecast URL not found.")],
+                        content=[types.TextContent(type="text", text="The NWS response did not contain a usable forecast URL.")],
                         isError=True,
                     )
                 
                 # Get the forecast data
-                print(f"Making NWS forecast API request: {forecast_url}")
                 try:
                     forecast_response = await client.get(forecast_url, headers=NWS_HEADERS)
                     forecast_response.raise_for_status()
@@ -913,9 +931,9 @@ async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
                         forecast_data = forecast_response.json()
                         print(f"Weather data retrieved successfully for {actual_mountain_name}")
                     except (ValueError, KeyError) as e:
-                        print(f"Error parsing NWS forecast API JSON response: {e}")
+                        LOGGER.warning("Error parsing NWS forecast API JSON response (%s)", type(e).__name__)
                         return types.CallToolResult(
-                            content=[types.TextContent(type="text", text=f"Error: Invalid JSON response from forecast API: {str(e)}")],
+                            content=[types.TextContent(type="text", text="Error: Invalid JSON response from forecast API.")],
                             isError=True,
                         )
                 except httpx.HTTPStatusError as e:
@@ -925,22 +943,22 @@ async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
                         isError=True,
                     )
                 except httpx.RequestError as e:
-                    print(f"Network error connecting to NWS forecast API: {e}")
+                    LOGGER.warning("Network error connecting to NWS forecast API (%s)", type(e).__name__)
                     return types.CallToolResult(
-                        content=[types.TextContent(type="text", text=f"Error: Network error getting forecast: {str(e)}")],
+                        content=[types.TextContent(type="text", text="Error: Network error getting forecast.")],
                         isError=True,
                     )
                 except Exception as e:
-                    print(f"Unexpected error getting forecast: {e}")
+                    LOGGER.warning("Unexpected error getting forecast (%s)", type(e).__name__)
                     return types.CallToolResult(
-                        content=[types.TextContent(type="text", text=f"Error: Unexpected error getting forecast: {str(e)}")],
+                        content=[types.TextContent(type="text", text="Error: Unexpected error getting forecast.")],
                         isError=True,
                     )
         except Exception as e:
             # Catch any errors during client initialization or cleanup
-            print(f"Error during HTTP client initialization or cleanup: {e}")
+            LOGGER.warning("Error during HTTP client initialization or cleanup (%s)", type(e).__name__)
             return types.CallToolResult(
-                content=[types.TextContent(type="text", text=f"Error: Failed to initialize HTTP client or during cleanup: {str(e)}")],
+                content=[types.TextContent(type="text", text="Error: Failed to initialize HTTP client or during cleanup.")],
                 isError=True,
             )
         
@@ -1089,13 +1107,9 @@ async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
                     result_text += f"  Probability of Precipitation: {period['probabilityOfPrecipitation']}%\n"
                 if period.get('icon'):
                     result_text += f"  Icon: {period['icon']}\n"
-        # Add presentation format instructions to structured content
-        structured_content = {
-            "weather": weather_data,
-            "formatting_instructions": "Keep your response brief. Do not repeat weather data (temperature, wind speed, forecast details, etc.) as it's already displayed in the widget. Instead, provide a clear 'Recommendation of the Day' - identify the best day(s) to climb, briefly explain why (e.g., lower wind, clearer skies), warn about dangerous conditions, and provide actionable advice. Use emojis to represent weather conditions (☀️ sunny, ⛅ partly sunny, ☁️ cloudy, 💨 windy, 🌫️ foggy, 🌧️ rain, ❄️ snow, ⛈️ storms) when helpful. Propose to check the routes if not already done to get the best route for the conditions."
-        }
+        structured_content = {"weather": weather_data}
         
-        meta = _tool_meta(weather_widget)
+        meta = _tool_invocation_meta(weather_widget)
         
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=result_text)],
@@ -1103,10 +1117,9 @@ async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
             _meta=meta,
         )
         
-    except Exception as e:
-        error_msg = f"Failed to get weather: {e}"
-        print(f"Weather request error: {error_msg}")
-        print(f"Traceback: {traceback.format_exc()}")
+    except Exception as exc:
+        error_msg = "Failed to get weather."
+        LOGGER.warning("%s (%s)", error_msg, type(exc).__name__)
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=error_msg)],
             isError=True,
@@ -1316,7 +1329,7 @@ async def _list_tools() -> List[types.Tool]:
             _meta=_tool_meta(weather_widget),
             annotations={
                 "destructiveHint": False,
-                "openWorldHint": False,
+                "openWorldHint": True,
                 "readOnlyHint": True,
             },
         ),
@@ -1350,13 +1363,13 @@ async def _call_tool_request(req: types.CallToolRequest) -> types.ServerResult:
             validated_input = input_model.model_validate(arguments)
             # Convert validated model back to dict for handler compatibility
             arguments = validated_input.model_dump(exclude_none=False)
-        except ValidationError as exc:
+        except ValidationError:
             return types.ServerResult(
                 types.CallToolResult(
                     content=[
                         types.TextContent(
                             type="text",
-                            text=f"Input validation error: {exc.errors()}",
+                            text="The arguments did not match the tool input schema.",
                         )
                     ],
                     isError=True,
@@ -1368,12 +1381,13 @@ async def _call_tool_request(req: types.CallToolRequest) -> types.ServerResult:
         result = await handler(arguments)
         return types.ServerResult(result)
     except Exception as exc:
+        LOGGER.warning("Tool execution failed (%s)", type(exc).__name__)
         return types.ServerResult(
             types.CallToolResult(
                 content=[
                     types.TextContent(
                         type="text",
-                        text=f"Error executing tool: {str(exc)}",
+                        text="The tool could not complete the request.",
                     )
                 ],
                 isError=True,
@@ -1381,124 +1395,37 @@ async def _call_tool_request(req: types.CallToolRequest) -> types.ServerResult:
         )
 
 
-# Define the list_resources function  
 async def _list_resources() -> List[types.Resource]:
-    """List available UI resources."""
+    """List the four static UI resources."""
     return [
         types.Resource(
-            name=widget.title,
-            title=widget.title,
-            uri=widget.template_uri,
-            description=_resource_description(widget),
-            mimeType=MIME_TYPE,
-            _meta=_tool_meta(widget),
-        ),
-        types.Resource(
-            name=mountain_info_widget.title,
-            title=mountain_info_widget.title,
-            uri=mountain_info_widget.template_uri,
-            description=_resource_description(mountain_info_widget),
-            mimeType=MIME_TYPE,
-            _meta=_tool_meta(mountain_info_widget),
-        ),
-        types.Resource(
-            name=routes_widget.title,
-            title=routes_widget.title,
-            uri=routes_widget.template_uri,
-            description=_resource_description(routes_widget),
-            mimeType=MIME_TYPE,
-            _meta=_tool_meta(routes_widget),
-        ),
-        types.Resource(
-            name=weather_widget.title,
-            title=weather_widget.title,
-            uri=weather_widget.template_uri,
-            description=_resource_description(weather_widget),
-            mimeType=MIME_TYPE,
-            _meta=_tool_meta(weather_widget),
-        ),
-    ]
-
-
-# Define the list_resource_templates function
-async def _list_resource_templates() -> List[types.ResourceTemplate]:
-    """List available UI resource templates."""
-    return [
-        types.ResourceTemplate(
-            name=widget.title,
-            title=widget.title,
-            uriTemplate=widget.template_uri,
-            description=_resource_description(widget),
-            mimeType=MIME_TYPE,
-            _meta=_tool_meta(widget),
-        ),
-        types.ResourceTemplate(
-            name=mountain_info_widget.title,
-            title=mountain_info_widget.title,
-            uriTemplate=mountain_info_widget.template_uri,
-            description=_resource_description(mountain_info_widget),
-            mimeType=MIME_TYPE,
-            _meta=_tool_meta(mountain_info_widget),
-        ),
-        types.ResourceTemplate(
-            name=routes_widget.title,
-            title=routes_widget.title,
-            uriTemplate=routes_widget.template_uri,
-            description=_resource_description(routes_widget),
-            mimeType=MIME_TYPE,
-            _meta=_tool_meta(routes_widget),
-        ),
-        types.ResourceTemplate(
-            name=weather_widget.title,
-            title=weather_widget.title,
-            uriTemplate=weather_widget.template_uri,
-            description=_resource_description(weather_widget),
-            mimeType=MIME_TYPE,
-            _meta=_tool_meta(weather_widget),
-        ),
+            name=view.title,
+            title=view.title,
+            uri=view.template_uri,
+            description=_resource_description(view),
+            mimeType=view.mime_type,
+        )
+        for view in WIDGETS_BY_URI.values()
     ]
 
 
 async def _handle_read_resource(req: types.ReadResourceRequest) -> types.ServerResult:
-    """Handle resource read requests for UI templates."""
     uri = str(req.params.uri)
-    
-    # Handle widget resources
-    widget_instance = WIDGETS_BY_URI.get(uri)
-    if widget_instance is None:
+    view = WIDGETS_BY_URI.get(uri)
+    if view is None:
         return types.ServerResult(
-            types.ReadResourceResult(
-                contents=[],
-                _meta={"error": f"Unknown resource: {uri}"},
-            )
+            types.ReadResourceResult(contents=[], _meta={"error": "Unknown resource"})
         )
 
-    # Reload HTML from disk to pick up changes during development
-    # Clear the cache to ensure fresh content
-    _load_widget_html.cache_clear()
-    
-    # Determine which widget HTML to load based on the widget identifier
-    widget_name = widget_instance.identifier.replace("-", "_")
-    if widget_instance.identifier == "mountains-map":
-        widget_name = "mountains"
-    elif widget_instance.identifier == "mountain-info":
-        widget_name = "mountain-info"
-    elif widget_instance.identifier == "routes-list":
-        widget_name = "routes"
-    elif widget_instance.identifier == "weather-carousel":
-        widget_name = "weather"
-    
-    fresh_html = _load_widget_html(widget_name)
-
+    html = view.html
     contents = [
         types.TextResourceContents(
-            uri=widget_instance.template_uri,
-            mimeType=MIME_TYPE,
-            text=fresh_html,
-            _meta=_tool_meta(widget_instance),
+            uri=view.template_uri,
+            mimeType=view.mime_type,
+            text=html,
+            _meta=_resource_meta(view, html),
         )
     ]
-
     return types.ServerResult(types.ReadResourceResult(contents=contents))
 
 
@@ -1508,7 +1435,6 @@ _server.request_handlers[types.CallToolRequest] = _call_tool_request
 _server.request_handlers[types.ReadResourceRequest] = _handle_read_resource
 _server.list_tools()(_list_tools)
 _server.list_resources()(_list_resources)
-_server.list_resource_templates()(_list_resource_templates)
 
 # Create the MCP app
 # Note: Static assets (JS/CSS) are served from Supabase Storage in production

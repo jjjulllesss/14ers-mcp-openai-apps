@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { openRoute, useWidget } from "../widget-bridge";
 import { createRoot } from "react-dom/client";
 import { ShimmerText } from "@openai/apps-sdk-ui/components/ShimmerText";
 import { Button } from "@openai/apps-sdk-ui/components/Button";
@@ -27,37 +27,6 @@ interface ToolOutput {
   routes: Route[];
 }
 
-function waitForToolOutput(maxAttempts = 40, interval = 250): Promise<ToolOutput> {
-  return new Promise((resolve, reject) => {
-    // First, check immediately (data might already be available)
-    if ((window as any).openai?.toolOutput) {
-      resolve((window as any).openai.toolOutput);
-      return;
-    }
-
-    let attempts = 0;
-
-    const checkForData = () => {
-      attempts++;
-
-      if ((window as any).openai?.toolOutput) {
-        resolve((window as any).openai.toolOutput);
-        return;
-      }
-
-      if (attempts >= maxAttempts) {
-        reject(new Error("Tool output not available after waiting"));
-        return;
-      }
-
-      setTimeout(checkForData, interval);
-    };
-
-    // Start polling after initial check
-    setTimeout(checkForData, interval);
-  });
-}
-
 function getDifficultyColor(difficulty: string): string {
   if (difficulty.includes("Class 1") || difficulty.includes("Easy")) {
     return "bg-green-100 text-green-800 border-green-300";
@@ -74,22 +43,10 @@ function getDifficultyColor(difficulty: string): string {
 }
 
 function App() {
-  const [routes, setRoutes] = useState<Route[]>([]);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const { app, data, error, isLoading } = useWidget<ToolOutput>("Climbing Routes");
+  const routes = data?.routes ?? [];
 
-  useEffect(() => {
-    setIsLoading(true);
-    waitForToolOutput()
-      .then((data) => {
-        setRoutes(data.routes || []);
-        setIsLoading(false);
-      })
-      .catch((error) => {
-        console.warn("Tool output not available:", error);
-        setRoutes([]);
-        setIsLoading(false);
-      });
-  }, []);
+  if (error) return <p role="status" className="p-4 text-sm">{error}</p>;
 
   if (isLoading) {
     return (
@@ -263,7 +220,9 @@ function App() {
                         className="text-xs sm:text-sm"
                         onClick={() => {
                           if (route.route_url) {
-                            window.open(route.route_url, "_blank", "noopener,noreferrer");
+                            void openRoute(app, route.route_url).catch(() => {
+                              console.warn("Couldn't open the route link.");
+                            });
                           }
                         }}
                       >
