@@ -8,7 +8,7 @@ import crypto from "crypto";
 import tailwindcss from "@tailwindcss/vite";
 
 const entries = fg.sync("src/**/index.{tsx,jsx}");
-const outDir = "assets";
+const outDir = process.env.WIDGET_OUTPUT_DIR || "assets";
 
 const PER_ENTRY_CSS_GLOB = "**/*.{css,pcss,scss,sass}";
 const PER_ENTRY_CSS_IGNORE = "**/*.module.*".split(",").map((s) => s.trim());

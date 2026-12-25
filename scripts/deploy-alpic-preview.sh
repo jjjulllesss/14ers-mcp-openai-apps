@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+preview_host=14ers-mcp-openai-app-0ed13284.alpic.live
+
+if [[ ${1:-} == --stage && $# == 2 ]]; then
+    mkdir -p "$2"
+    payload=$(cd "$2" && pwd)
+    if [[ -n $(ls -A "$payload") ]]; then
+        printf 'The staging directory must be empty.\n' >&2
+        exit 1
+    fi
+    stage_only=true
+elif [[ $# == 0 ]]; then
+    alpic whoami >/dev/null
+    payload=$(mktemp -d)
+    trap 'rm -rf -- "$payload"' EXIT
+    stage_only=false
+else
+    printf 'Usage: %s [--stage EMPTY_DIRECTORY]\n' "$0" >&2
+    exit 2
+fi
+
+if ! git -C "$root" diff --quiet HEAD --; then
+    printf 'Commit the tracked changes before staging a deployment.\n' >&2
+    exit 1
+fi
+
+git -C "$root" archive HEAD | tar -xf - -C "$payload"
+# Generated widget files are ignored in the Git checkout but needed by Alpic's
+# upload. Keep the remaining rules, including the exclusions for secrets.
+sed -i '/^assets\/\*\.js$/d; /^assets\/\*\.css$/d' "$payload/.gitignore"
+(
+    cd "$root"
+    ALPIC_HOST="$preview_host" WIDGET_OUTPUT_DIR="$payload/assets" \
+        node node_modules/tsx/dist/cli.mjs build-all.mts --alpic
+)
+
+if [[ "$stage_only" == true ]]; then
+    printf 'Alpic preview payload prepared at %s\n' "$payload"
+    exit 0
+fi
+
+cd "$payload"
+alpic deploy --non-interactive --runtime python3.13 \
+    --project-id prj_5nvre3ky5gyv0kubfehu7 \
+    --environment-id env_iq6estb76kd1bgxox5if1

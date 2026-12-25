@@ -137,23 +137,33 @@ search, and check the map on mobile. Before public submission, add the app's
 public privacy and support URLs and review the package in the OpenAI Plugins
 dashboard.
 
-## Deploy and verify from Git
+## Deploy and verify from the terminal
 
-Alpic watches the configured branch for each environment. Use the preview
-branch for review and merge to `main` when ready for production. The checked-in
-`alpic.json` installs the locked Python and frontend dependencies, builds
-the widget assets for the environment's `ALPIC_HOST`, and starts the MCP
-server. Alpic serves the generated JS and CSS under `/assets`. The app still
-uses Supabase for its data and images.
+Alpic's Git integration deploys the branch assigned to each environment. Use
+this path for changes whose checked-in HTML already points to published
+bundles. For a release with new widget assets, the CLI path below packages the
+frontend and Python server together. It serves the generated JS and CSS under
+Alpic's `/assets`. Supabase still serves the database and mountain images.
 
-After pushing the preview branch, check the deployed service from the terminal:
+With Node and the locked pnpm dependencies installed, run:
+
+```bash
+alpic whoami
+bash scripts/deploy-alpic-preview.sh
+```
+
+Sign in with `alpic login` once or supply `ALPIC_API_KEY` through your secret
+store. The script deploys the current Git commit to the existing 14ers
+preview environment. Use `--stage /path/to/empty-directory` to prepare and
+inspect its payload without an Alpic login or deployment.
+
+Verify the result:
 
 ```bash
 uv run --frozen python scripts/check-preview.py \
   https://14ers-mcp-openai-app-0ed13284.alpic.live/mcp --alpic-assets --weather
 ```
 
-This checks all four tool schemas and widgets, asset integrity and CORS, and
-the database and NWS calls. Use the Alpic CLI to manage configuration or
-trigger an on-demand deployment when needed. Authenticate with `alpic login`
-or supply an `ALPIC_API_KEY` through your local secret store.
+The check exercises four MCP schemas and widgets, verifies asset integrity and
+CORS, and calls the database and NWS. For a Git-triggered build that still
+references Supabase bundles, omit `--alpic-assets`.
