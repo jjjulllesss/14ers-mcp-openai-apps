@@ -46,9 +46,15 @@ function wrapEntryPlugin(
 }
 
 const supabaseBase = "https://kxvaohpqmhdtptwnaoyb.supabase.co/storage/v1/object/public/widgets/";
-const configuredBase = process.argv.includes("--supabase")
-  ? supabaseBase
-  : (process.env.BASE_URL?.trim() || "http://localhost:4444");
+const alpicHost = process.env.ALPIC_HOST?.trim();
+if (process.argv.includes("--alpic") && !alpicHost) {
+  throw new Error("ALPIC_HOST is required to build Alpic widget URLs.");
+}
+const configuredBase = process.argv.includes("--alpic")
+  ? `https://${alpicHost}/assets/`
+  : process.argv.includes("--supabase")
+    ? supabaseBase
+    : (process.env.BASE_URL?.trim() || "http://localhost:4444");
 const baseUrl = new URL(configuredBase.replace(/\/+$/, "") + "/");
 if (
   (baseUrl.protocol !== "https:" && baseUrl.origin !== "http://localhost:4444")

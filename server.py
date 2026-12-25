@@ -513,7 +513,10 @@ def _resource_meta(widget: MountainsWidget, html: str) -> Dict[str, Any]:
     origins = {SUPABASE_ORIGIN, *widget.extra_asset_origins}
     if asset_origin:
         origins.add(asset_origin[1])
-    domain = os.environ.get("MCP_WIDGET_DOMAIN", "https://14ers.alpic.live")
+    alpic_host = os.environ.get("ALPIC_HOST")
+    domain = os.environ.get("MCP_WIDGET_DOMAIN") or (
+        f"https://{alpic_host}" if alpic_host else "https://14ers.alpic.live"
+    )
     return {
         "ui": {
             "domain": domain,
