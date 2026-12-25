@@ -40,15 +40,7 @@ function wrapEntryPlugin(
         .map((css) => `import ${JSON.stringify(css)};`)
         .join("\n");
 
-      return `
- ${cssImports}
- export * from ${JSON.stringify(entryFile)};
-
- import * as __entry from ${JSON.stringify(entryFile)};
- export default (__entry.default ?? __entry.App);
-
- import ${JSON.stringify(entryFile)};
- `;
+      return `${cssImports}\nimport ${JSON.stringify(entryFile)};`;
     },
   };
 }

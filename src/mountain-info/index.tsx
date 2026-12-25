@@ -630,7 +630,7 @@ function App() {
                         arguments: { mountain_name: mountain.name },
                       });
                       if (result.isError) throw new Error("Tool call failed");
-                      const routesData = result.structuredContent?.routes as Route[] | undefined;
+                      const routesData = (result.structuredContent as Pick<ToolOutput, "routes"> | undefined)?.routes;
                       if (Array.isArray(routesData) && routesData.length > 0) {
                         setRoutes(routesData);
                         setViewMode("routes");
@@ -675,7 +675,7 @@ function App() {
                         arguments: { mountain_name: mountain.name },
                       });
                       if (result.isError) throw new Error("Tool call failed");
-                      const weatherData = result.structuredContent?.weather as WeatherData | undefined;
+                      const weatherData = (result.structuredContent as Pick<ToolOutput, "weather"> | undefined)?.weather;
                       if (weatherData) {
                         setWeather(weatherData);
                         setViewMode("weather");
