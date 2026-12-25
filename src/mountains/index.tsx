@@ -33,6 +33,33 @@ function App() {
     [data],
   );
   const [selectedMountain, setSelectedMountain] = useState<Mountain | null>(null);
+  const bridgeRef = useRef(app);
+  useEffect(() => { bridgeRef.current = app; }, [app]);
+  const savedMountain = app?.getHostContext()?.viewState?.mountainName;
+
+  useEffect(() => {
+    if (typeof savedMountain === "string") {
+      setSelectedMountain(mountains.find((mountain) => mountain.name === savedMountain) ?? null);
+    }
+  }, [mountains, savedMountain]);
+
+  function selectMountain(mountain: Mountain | null) {
+    setSelectedMountain(mountain);
+    const app = bridgeRef.current;
+    const capabilities = app?.getHostCapabilities();
+    if (app && capabilities?.updateModelContext?.text) {
+      void app.updateModelContext({
+        content: mountain ? [{
+          type: "text",
+          text: `Selected summit in 14ers: ${mountain.name}. Use this exact mountain name for follow-up lookups.`,
+        }] : [],
+      }).catch(() => undefined);
+    }
+    if (app && capabilities?.viewState && !capabilities.viewState.readOnly) {
+      void app.setViewState({ mountainName: mountain?.name ?? null }).catch(() => undefined);
+    }
+  }
+
   const mapRef = useRef<L.Map | null>(null);
   const markersRef = useRef<Map<string, L.Marker>>(new Map());
   const mapContainerRef = useRef<HTMLDivElement>(null);
@@ -128,7 +155,7 @@ function App() {
           .on("click", () => {
             // Close all other popups first
             markersRef.current.forEach((m) => m.closePopup());
-            setSelectedMountain(mountain);
+            selectMountain(mountain);
             // Just show the information card, don't zoom
           });
 
@@ -358,7 +385,7 @@ function App() {
                 color="secondary"
                 className="!bg-transparent !text-black hover:!bg-transparent !p-0 !rounded-full !w-full !h-full flex items-center justify-center"
                 onClick={() => {
-                  setSelectedMountain(null);
+                  selectMountain(null);
                   if (boundsRef.current && mapRef.current) {
                     mapRef.current.fitBounds(boundsRef.current, {
                       padding: [20, 20],
@@ -413,7 +440,7 @@ function App() {
                       }
                     }
                     
-                    setSelectedMountain(mountain);
+                    selectMountain(mountain);
                   }
                 }}
                 className={`p-2 sm:p-3 rounded-lg cursor-pointer transition-colors ${

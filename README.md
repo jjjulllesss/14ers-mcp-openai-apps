@@ -121,3 +121,18 @@ Use Node.js 22.12 or later and pnpm. The widgets use the [MCP Apps bridge](https
 4. Commit the four generated `assets/*.html` templates after the upload succeeds. Deploy that revision to an Alpic preview and connect its HTTPS `/mcp` endpoint in ChatGPT developer mode. Refresh the connector metadata after deploying, then test the map in inline and fullscreen modes, mountain details, opening routes and weather from mountain details, and external route links. Set `MCP_WIDGET_DOMAIN` if the app domain differs from `https://14ers.alpic.live`.
 
 The HTML templates pin their JS and CSS to the exact built contents. Keep older bundles available while previously rendered widgets or rollback revisions reference them. The production database continues to use its PostgreSQL connection settings.
+
+## Test the ChatGPT plugin
+
+The portable package uses `plugin.json`, `mcp.json`, and `skills/plan-a-14er/SKILL.md`.
+Zip those paths from the repository root, with the manifests at the top level.
+For preview testing, build the package from a temporary copy and set the
+server URL in that copy of `mcp.json` to the Alpic preview's HTTPS `/mcp`
+endpoint. The checked-in manifest points to production.
+
+In ChatGPT, compare a few routes, select a summit on the map and ask for
+“its routes,” then check the selected summit's forecast. Verify the forecast
+has local validity windows, distinguish an unavailable forecast from an empty
+search, and check the map on mobile. Before public submission, add the app's
+public privacy and support URLs and review the package in the OpenAI Plugins
+dashboard.
