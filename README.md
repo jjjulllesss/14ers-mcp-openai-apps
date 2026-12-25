@@ -172,3 +172,30 @@ uv run --frozen python scripts/check-preview.py \
 The check exercises four MCP schemas and widgets, verifies asset integrity and
 CORS, and calls the database and NWS. For a Git-triggered build that still
 references Supabase bundles, omit `--alpic-assets`.
+
+The MCP SDK 2.x migration branch supports both protocol revisions with
+stateless HTTP. Run the same check with `--protocol legacy` to exercise the
+client handshake and with `--protocol 2026-07-28` to exercise the new
+request format. For the Alpic preview, add `--alpic-openai-client` to the
+modern check. [Alpic's gateway](https://docs.alpic.ai/build-deploy/endpoints#supported-mcp-protocol-versions)
+enables the new revision only for clients named with the `openai-mcp` prefix.
+With `--protocol auto --alpic-openai-client`, the check verifies discovery
+selects the new revision. For custom hosts outside Alpic, set
+`MCP_ALLOWED_HOSTS` to the exact hostname.
+
+### Skills over MCP
+
+The stateless server advertises the Skills extension to compatible MCP
+2026-07-28 clients. It exposes `skill://plan-a-14er/SKILL.md` from the same
+source file included in the portable ChatGPT plugin. The terminal check can
+verify discovery, file integrity, and parity with that packaged skill:
+
+```bash
+uv run --frozen python scripts/check-preview.py \
+  https://14ers-mcp-openai-app-0ed13284.alpic.live/mcp \
+  --alpic-assets --weather --alpic-openai-client --protocol auto --skills
+```
+
+The OpenAI client prefix exercises Alpic's modern gateway path. Whether the
+skill loads automatically depends on the client. The plugin ZIP carries the
+workflow for hosts that install skills from the package.

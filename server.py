@@ -9,7 +9,11 @@ import logging
 import re
 
 import mcp.types as types
-from fastmcp import FastMCP
+from mcp import MCPError
+from mcp.extensions.skills.server import Skills
+from mcp.server import Server, ServerRequestContext, apply_extensions
+from mcp.server.lowlevel.server import CacheHint
+from mcp.server.transport_security import TransportSecuritySettings
 from dotenv import load_dotenv
 import os
 import psycopg2
@@ -126,7 +130,7 @@ WIDGETS_BY_URI: Dict[str, MountainsWidget] = {
 }
 
 
-mcp = FastMCP(name="14ers-mcp")
+
 
 
 # Database connection management
@@ -590,7 +594,7 @@ async def _query_mountains(arguments: Dict) -> types.CallToolResult:
             )
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text=result_text)],
-                structuredContent={"mountains": []},
+                structured_content={"mountains": []},
             )
         else:
             formatted_mountains = [_mountains_format_row(row) for row in results]
@@ -605,8 +609,8 @@ async def _query_mountains(arguments: Dict) -> types.CallToolResult:
             
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text=result_text)],
-                structuredContent=structured_content,
-                _meta=meta,
+                structured_content=structured_content,
+                meta=meta,
             )
 
     except Exception as exc:
@@ -614,7 +618,7 @@ async def _query_mountains(arguments: Dict) -> types.CallToolResult:
         LOGGER.warning("%s (%s)", error_msg, type(exc).__name__)
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=error_msg)],
-            isError=True,
+            is_error=True,
         )
 
 
@@ -704,7 +708,7 @@ async def _query_mountain_routes(arguments: Dict) -> types.CallToolResult:
             result_text = "No routes found matching the criteria."
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text=result_text)],
-                structuredContent={"routes": []},
+                structured_content={"routes": []},
             )
         else:
             formatted_routes = [_routes_format_row(row) for row in results]
@@ -719,8 +723,8 @@ async def _query_mountain_routes(arguments: Dict) -> types.CallToolResult:
             
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text=result_text)],
-                structuredContent=structured_content,
-                _meta=meta,
+                structured_content=structured_content,
+                meta=meta,
             )
 
     except Exception as exc:
@@ -728,7 +732,7 @@ async def _query_mountain_routes(arguments: Dict) -> types.CallToolResult:
         LOGGER.warning("%s (%s)", error_msg, type(exc).__name__)
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=error_msg)],
-            isError=True,
+            is_error=True,
         )
 
 
@@ -743,7 +747,7 @@ async def _get_mountain_info(arguments: Dict) -> types.CallToolResult:
         if mountain_row is None:
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text=message)],
-                structuredContent={"mountain": None, "route_count": 0},
+                structured_content={"mountain": None, "route_count": 0},
             )
 
         mountain_data = _mountain_info_row_to_dict(mountain_row)
@@ -778,8 +782,8 @@ async def _get_mountain_info(arguments: Dict) -> types.CallToolResult:
         
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=result_text)],
-            structuredContent=widget_data,
-            _meta=meta,
+            structured_content=widget_data,
+            meta=meta,
         )
         
     except Exception as exc:
@@ -787,7 +791,7 @@ async def _get_mountain_info(arguments: Dict) -> types.CallToolResult:
         LOGGER.warning("%s (%s)", error_msg, type(exc).__name__)
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=error_msg)],
-            isError=True,
+            is_error=True,
         )
 
 
@@ -802,7 +806,7 @@ async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
         if mountain_row is None:
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text=message)],
-                isError=True,
+                is_error=True,
             )
 
         mountain_data = _mountains_row_to_dict(mountain_row)
@@ -816,7 +820,7 @@ async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
             print(f"Weather request failed: Mountain '{actual_mountain_name}' does not have GPS coordinates")
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text=f"Error: Mountain '{actual_mountain_name}' does not have GPS coordinates in the database.")],
-                isError=True,
+                is_error=True,
             )
         
         # Validate coordinates
@@ -827,14 +831,14 @@ async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
             LOGGER.warning("Weather request failed: Invalid coordinate format for mountain '{actual_mountain_name}' (%s)", type(e).__name__)
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text=f"Error: Invalid coordinates for mountain '{actual_mountain_name}'.")],
-                isError=True,
+                is_error=True,
             )
         
         if not (-90 <= lat <= 90) or not (-180 <= lon <= 180):
             print(f"Weather request failed: Coordinates out of valid range for mountain '{actual_mountain_name}': ({lat}, {lon})")
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text=f"Error: Invalid coordinates for mountain '{actual_mountain_name}'.")],
-                isError=True,
+                is_error=True,
             )
         
         # Round coordinates to 4 decimal places to match NWS API requirements
@@ -861,30 +865,30 @@ async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
                         LOGGER.warning("Error parsing NWS points API JSON response (%s)", type(e).__name__)
                         return types.CallToolResult(
                             content=[types.TextContent(type="text", text="Error: Invalid JSON response from NWS API.")],
-                            isError=True,
+                            is_error=True,
                         )
                 except httpx.HTTPStatusError as e:
                     print(f"NWS points API request failed: HTTP {e.response.status_code}")
                     if e.response.status_code == 404:
                         return types.CallToolResult(
                             content=[types.TextContent(type="text", text=f"Error: No weather data available for {actual_mountain_name} at coordinates ({lat_rounded}, {lon_rounded}). The location may be outside the NWS coverage area.")],
-                            isError=True,
+                            is_error=True,
                         )
                     return types.CallToolResult(
                         content=[types.TextContent(type="text", text=f"Error: Failed to get weather grid point: HTTP {e.response.status_code}")],
-                        isError=True,
+                        is_error=True,
                     )
                 except httpx.RequestError as e:
                     LOGGER.warning("Network error connecting to NWS points API (%s)", type(e).__name__)
                     return types.CallToolResult(
                         content=[types.TextContent(type="text", text="Error: Network error connecting to NWS API.")],
-                        isError=True,
+                        is_error=True,
                     )
                 except Exception as e:
                     LOGGER.warning("Unexpected error getting weather grid point (%s)", type(e).__name__)
                     return types.CallToolResult(
                         content=[types.TextContent(type="text", text="Error: Unexpected error getting weather grid point.")],
-                        isError=True,
+                        is_error=True,
                     )
                 
                 # Get the forecast URL from the points data
@@ -901,7 +905,7 @@ async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
                     LOGGER.warning("NWS points response had no trusted forecast URL")
                     return types.CallToolResult(
                         content=[types.TextContent(type="text", text="The NWS response did not contain a usable forecast URL.")],
-                        isError=True,
+                        is_error=True,
                     )
                 
                 # Get the forecast data
@@ -916,32 +920,32 @@ async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
                         LOGGER.warning("Error parsing NWS forecast API JSON response (%s)", type(e).__name__)
                         return types.CallToolResult(
                             content=[types.TextContent(type="text", text="Error: Invalid JSON response from forecast API.")],
-                            isError=True,
+                            is_error=True,
                         )
                 except httpx.HTTPStatusError as e:
                     print(f"NWS forecast API request failed: HTTP {e.response.status_code}")
                     return types.CallToolResult(
                         content=[types.TextContent(type="text", text=f"Error: Failed to get weather forecast: HTTP {e.response.status_code}")],
-                        isError=True,
+                        is_error=True,
                     )
                 except httpx.RequestError as e:
                     LOGGER.warning("Network error connecting to NWS forecast API (%s)", type(e).__name__)
                     return types.CallToolResult(
                         content=[types.TextContent(type="text", text="Error: Network error getting forecast.")],
-                        isError=True,
+                        is_error=True,
                     )
                 except Exception as e:
                     LOGGER.warning("Unexpected error getting forecast (%s)", type(e).__name__)
                     return types.CallToolResult(
                         content=[types.TextContent(type="text", text="Error: Unexpected error getting forecast.")],
-                        isError=True,
+                        is_error=True,
                     )
         except Exception as e:
             # Catch any errors during client initialization or cleanup
             LOGGER.warning("Error during HTTP client initialization or cleanup (%s)", type(e).__name__)
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text="Error: Failed to initialize HTTP client or during cleanup.")],
-                isError=True,
+                is_error=True,
             )
         
         # Ensure forecast_data was successfully retrieved
@@ -949,7 +953,7 @@ async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
             print(f"Weather request failed: Forecast data not available for {actual_mountain_name}")
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text="Error: Forecast data not available.")],
-                isError=True,
+                is_error=True,
             )
         
         properties = forecast_data["properties"]
@@ -1012,8 +1016,8 @@ async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
         
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=result_text)],
-            structuredContent=structured_content,
-            _meta=meta,
+            structured_content=structured_content,
+            meta=meta,
         )
         
     except Exception as exc:
@@ -1021,7 +1025,7 @@ async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
         LOGGER.warning("%s (%s)", error_msg, type(exc).__name__)
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=error_msg)],
-            isError=True,
+            is_error=True,
         )
 
 
@@ -1099,8 +1103,8 @@ async def _list_tools() -> List[types.Tool]:
             name="get_mountains",
             title="Get Mountains",
             description="Search and filter Colorado 14er mountains. Returns mountain details including name, elevation, rank, range, county, location, and nearby towns. Results are displayed in an interactive map widget. Use this when users ask about mountains, peaks, hiking, elevation, or geographic information.",
-            outputSchema=_object_schema({"mountains": {"type": "array", "items": _object_schema(_MOUNTAIN_FIELDS)}}),
-            inputSchema={
+            output_schema=_object_schema({"mountains": {"type": "array", "items": _object_schema(_MOUNTAIN_FIELDS)}}),
+            input_schema={
                 "type": "object",
                 "properties": {
                     "limit": {
@@ -1152,7 +1156,7 @@ async def _list_tools() -> List[types.Tool]:
                 },
                 "additionalProperties": False,
             },
-            _meta=_tool_meta(widget),
+            meta=_tool_meta(widget),
             annotations={
                 "title": "Get Mountains",
                 "destructiveHint": False,
@@ -1164,8 +1168,8 @@ async def _list_tools() -> List[types.Tool]:
             name="get_mountain_routes",
             title="Get Routes",
             description="Get climbing routes for Colorado 14ers. Returns route details including difficulty, distance, elevation gain, risk factors, and snow/standard status. Results are displayed in an interactive list widget. Use this when users ask about routes, trails, or route planning.",
-            outputSchema=_object_schema({"routes": {"type": "array", "items": _object_schema(_ROUTE_FIELDS, optional=("snow_difficulty",))}}),
-            inputSchema={
+            output_schema=_object_schema({"routes": {"type": "array", "items": _object_schema(_ROUTE_FIELDS, optional=("snow_difficulty",))}}),
+            input_schema={
                 "type": "object",
                 "properties": {
                     "limit": {
@@ -1232,7 +1236,7 @@ async def _list_tools() -> List[types.Tool]:
                 },
                 "additionalProperties": False,
             },
-            _meta=_tool_meta(routes_widget),
+            meta=_tool_meta(routes_widget),
             annotations={
                 "title": "Get Routes",
                 "destructiveHint": False,
@@ -1244,14 +1248,14 @@ async def _list_tools() -> List[types.Tool]:
             name="get_mountain_info",
             title="Get Mountain Information",
             description="Get detailed information about a specific Colorado 14er mountain. Returns name, elevation, rank, county, nearby towns, and route count. Results are displayed in a visual widget with possibility to see routes and weather for the mountain. Use this when users ask about a specific mountain.",
-            outputSchema=_object_schema({
+            output_schema=_object_schema({
                 "mountain": {"anyOf": [
                     _object_schema({**_MOUNTAIN_FIELDS, **_nullable_fields("description")}),
                     {"type": "null"},
                 ]},
                 "route_count": {"type": "integer"},
             }),
-            inputSchema={
+            input_schema={
                 "type": "object",
                 "properties": {
                     "mountain_name": {
@@ -1262,7 +1266,7 @@ async def _list_tools() -> List[types.Tool]:
                 "required": ["mountain_name"],
                 "additionalProperties": False,
             },
-            _meta=_tool_meta(mountain_info_widget),
+            meta=_tool_meta(mountain_info_widget),
             annotations={
                 "title": "Get Mountain Information",
                 "destructiveHint": False,
@@ -1274,8 +1278,8 @@ async def _list_tools() -> List[types.Tool]:
             name="get_mountain_weather",
             title="Get Weather",
             description="Get weather forecast for a specific Colorado 14er mountain. Returns National Weather Service forecast periods (not observations), including start/end times, local time zone, temperature, wind, and precipitation probability. Results are displayed in an interactive carousel widget. The forecast includes multiple periods (typically day/night cycles).",
-            outputSchema=_object_schema({"weather": _object_schema(_WEATHER_FIELDS)}),
-            inputSchema={
+            output_schema=_object_schema({"weather": _object_schema(_WEATHER_FIELDS)}),
+            input_schema={
                 "type": "object",
                 "properties": {
                     "mountain_name": {
@@ -1286,7 +1290,7 @@ async def _list_tools() -> List[types.Tool]:
                 "required": ["mountain_name"],
                 "additionalProperties": False,
             },
-            _meta=_tool_meta(weather_widget),
+            meta=_tool_meta(weather_widget),
             annotations={
                 "title": "Get Weather",
                 "destructiveHint": False,
@@ -1297,120 +1301,118 @@ async def _list_tools() -> List[types.Tool]:
     ]
 
 
-async def _call_tool_request(req: types.CallToolRequest) -> types.ServerResult:
-    """Main tool request handler - delegates to specific tool handlers."""
-    tool_name = req.params.name
-    arguments = req.params.arguments or {}
-    
-    # Look up the tool handler
+async def _call_tool_request(
+    _context: ServerRequestContext,
+    params: types.CallToolRequestParams,
+) -> types.CallToolResult:
+    tool_name = params.name
     handler = TOOL_HANDLERS.get(tool_name)
     if handler is None:
-        return types.ServerResult(
-            types.CallToolResult(
-                content=[
-                    types.TextContent(
-                        type="text",
-                        text=f"Unknown tool: {tool_name}",
-                    )
-                ],
-                isError=True,
-            )
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=f"Unknown tool: {tool_name}")],
+            is_error=True,
         )
-    
-    # Validate input using Pydantic if a model exists for this tool
-    input_model = TOOL_INPUT_MODELS.get(tool_name)
-    if input_model:
-        try:
-            validated_input = input_model.model_validate(arguments)
-            # Convert validated model back to dict for handler compatibility
-            arguments = validated_input.model_dump(exclude_none=False)
-        except ValidationError:
-            return types.ServerResult(
-                types.CallToolResult(
-                    content=[
-                        types.TextContent(
-                            type="text",
-                            text="The arguments did not match the tool input schema.",
-                        )
-                    ],
-                    isError=True,
-                )
-            )
-    
-    # Execute the tool handler
+
+    try:
+        arguments = TOOL_INPUT_MODELS[tool_name].model_validate(params.arguments or {}).model_dump()
+    except ValidationError:
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text="The arguments did not match the tool input schema.")],
+            is_error=True,
+        )
+
     started = monotonic()
     try:
         result = await handler(arguments)
         LOGGER.log(
-            logging.WARNING if result.isError else logging.INFO,
+            logging.WARNING if result.is_error else logging.INFO,
             "tool=%s duration_ms=%.0f outcome=%s",
-            tool_name, (monotonic() - started) * 1000, "error" if result.isError else "success",
+            tool_name, (monotonic() - started) * 1000, "error" if result.is_error else "success",
         )
-        return types.ServerResult(result)
+        return result
     except Exception as exc:
         LOGGER.warning(
             "tool=%s duration_ms=%.0f error_type=%s",
             tool_name, (monotonic() - started) * 1000, type(exc).__name__,
         )
-        return types.ServerResult(
-            types.CallToolResult(
-                content=[
-                    types.TextContent(
-                        type="text",
-                        text="The tool could not complete the request.",
-                    )
-                ],
-                isError=True,
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text="The tool could not complete the request.")],
+            is_error=True,
+        )
+
+
+async def _handle_list_tools(
+    _context: ServerRequestContext, _params: types.PaginatedRequestParams | None,
+) -> types.ListToolsResult:
+    return types.ListToolsResult(tools=await _list_tools(), ttl_ms=300_000, cache_scope="public")
+
+
+async def _list_resources(
+    _context: ServerRequestContext, _params: types.PaginatedRequestParams | None,
+) -> types.ListResourcesResult:
+    return types.ListResourcesResult(
+        resources=[
+            types.Resource(
+                name=view.title,
+                title=view.title,
+                uri=view.template_uri,
+                description=_resource_description(view),
+                mime_type=view.mime_type,
+                meta={},
             )
-        )
+            for view in WIDGETS_BY_URI.values()
+        ],
+        ttl_ms=300_000,
+        cache_scope="public",
+    )
 
 
-async def _list_resources() -> List[types.Resource]:
-    """List the four static UI resources."""
-    return [
-        types.Resource(
-            name=view.title,
-            title=view.title,
-            uri=view.template_uri,
-            description=_resource_description(view),
-            mimeType=view.mime_type,
-        )
-        for view in WIDGETS_BY_URI.values()
-    ]
-
-
-async def _handle_read_resource(req: types.ReadResourceRequest) -> types.ServerResult:
-    uri = str(req.params.uri)
-    view = WIDGETS_BY_URI.get(uri)
+async def _handle_read_resource(
+    _context: ServerRequestContext, params: types.ReadResourceRequestParams,
+) -> types.ReadResourceResult:
+    view = WIDGETS_BY_URI.get(str(params.uri))
     if view is None:
-        return types.ServerResult(
-            types.ReadResourceResult(contents=[], _meta={"error": "Unknown resource"})
-        )
-
+        raise MCPError(types.ErrorData(code=types.INVALID_PARAMS, message="Unknown resource"))
     html = view.html
-    contents = [
-        types.TextResourceContents(
-            uri=view.template_uri,
-            mimeType=view.mime_type,
+    return types.ReadResourceResult(
+        contents=[types.TextResourceContents(
+            uri=params.uri,
+            mime_type=view.mime_type,
             text=html,
-            _meta=_resource_meta(view, html),
-        )
-    ]
-    return types.ServerResult(types.ReadResourceResult(contents=contents))
+            meta=_resource_meta(view, html),
+        )],
+        ttl_ms=300_000,
+        cache_scope="public",
+    )
 
 
-# Register custom request handlers and list functions
-_server = mcp._mcp_server
-_server.request_handlers[types.CallToolRequest] = _call_tool_request
-_server.request_handlers[types.ReadResourceRequest] = _handle_read_resource
-_server.list_tools()(_list_tools)
-_server.list_resources()(_list_resources)
+mcp_server = Server(
+    "14ers-mcp",
+    cache_hints={"server/discover": CacheHint(ttl_ms=300_000, scope="public")},
+    on_list_tools=_handle_list_tools,
+    on_call_tool=_call_tool_request,
+    on_list_resources=_list_resources,
+    on_read_resource=_handle_read_resource,
+)
 
-# Create the MCP app
-# Note: Static assets (JS/CSS) are served from Supabase Storage in production
-# or from a separate server (pnpm run serve) for local development
-# mcp.run(transport="streamable-http")  # Detection marker - actual implementation uses streamable_http_app() below
-app = mcp.http_app()
+# Serve the same workflow that is packaged in the ChatGPT plugin. The explicit
+# mapping keeps unrelated files out of the public MCP resource catalog.
+skill_path = "plan-a-14er/SKILL.md"
+skill_file = Path(__file__).resolve().parent / "skills" / skill_path
+apply_extensions(mcp_server, [Skills({skill_path: skill_file.read_text(encoding="utf-8")})])
+
+# Alpic supplies the deployment hostname and any custom domains. For other
+# hosts, set MCP_ALLOWED_HOSTS to a comma-separated list of exact hostnames.
+allowed_hosts = ["localhost:*", "127.0.0.1:*", "[::1]:*"]
+for name in ("ALPIC_HOST", "ALPIC_CUSTOM_DOMAINS", "MCP_ALLOWED_HOSTS"):
+    allowed_hosts.extend(host.strip() for host in os.getenv(name, "").split(",") if host.strip())
+
+app = mcp_server.streamable_http_app(
+    stateless_http=True,
+    json_response=True,
+    max_request_body_size=64 * 1024,
+    transport_security=TransportSecuritySettings(allowed_hosts=allowed_hosts),
+)
 
 
 if __name__ == "__main__":
