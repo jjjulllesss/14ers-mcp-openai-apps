@@ -32,19 +32,15 @@ function App() {
     () => (data?.mountains ?? []).filter(({ latitude, longitude }) => latitude != null && longitude != null),
     [data],
   );
-  const [selectedMountain, setSelectedMountain] = useState<Mountain | null>(null);
+  const [selection, setSelection] = useState<string | null>();
   const bridgeRef = useRef(app);
   useEffect(() => { bridgeRef.current = app; }, [app]);
   const savedMountain = app?.getHostContext()?.viewState?.mountainName;
-
-  useEffect(() => {
-    if (typeof savedMountain === "string") {
-      setSelectedMountain(mountains.find((mountain) => mountain.name === savedMountain) ?? null);
-    }
-  }, [mountains, savedMountain]);
+  const selectedName = selection === undefined ? savedMountain : selection;
+  const selectedMountain = mountains.find((mountain) => mountain.name === selectedName);
 
   function selectMountain(mountain: Mountain | null) {
-    setSelectedMountain(mountain);
+    setSelection(mountain?.name ?? null);
     const app = bridgeRef.current;
     const capabilities = app?.getHostCapabilities();
     if (app && capabilities?.updateModelContext?.text) {
@@ -64,7 +60,7 @@ function App() {
   const markersRef = useRef<Map<string, L.Marker>>(new Map());
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const boundsRef = useRef<L.LatLngBounds | null>(null);
-  const selectedMountainRef = useRef<HTMLDivElement | null>(null);
+  const selectedMountainRef = useRef<HTMLButtonElement | null>(null);
 
   // Initialize map and add markers (only when mountains data changes)
   useEffect(() => {
@@ -406,7 +402,9 @@ function App() {
         <div className="w-full sm:w-80 border-t sm:border-t-0 sm:border-l border-black/5 bg-white overflow-y-auto max-h-[200px] sm:max-h-none">
           <div className="p-2 sm:p-4 space-y-2">
             {mountains.map((mountain) => (
-              <div
+              <button
+                type="button"
+                aria-pressed={selectedMountain?.name === mountain.name}
                 key={mountain.name}
                 ref={selectedMountain?.name === mountain.name ? selectedMountainRef : null}
                 onClick={() => {
@@ -443,35 +441,35 @@ function App() {
                     selectMountain(mountain);
                   }
                 }}
-                className={`p-2 sm:p-3 rounded-lg cursor-pointer transition-colors ${
+                className={`block w-full text-left p-2 sm:p-3 rounded-lg cursor-pointer transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-orange-500 ${
                   selectedMountain?.name === mountain.name
                     ? "bg-orange-50 border-2 border-orange-500"
                     : "hover:bg-black/5 border-2 border-transparent"
                 }`}
               >
-                <div className="flex items-center gap-2 sm:gap-3">
+                <span className="flex items-center gap-2 sm:gap-3">
                   {mountain.image_url ? (
                     <img
                       src={mountain.image_url}
-                      alt={mountain.name}
+                      alt=""
                       className="h-10 w-10 sm:h-12 sm:w-12 rounded-lg object-cover ring ring-black/5 flex-shrink-0"
                     />
                   ) : (
-                    <div className="h-10 w-10 sm:h-12 sm:w-12 rounded-lg bg-gradient-to-br from-orange-500 to-red-600 flex items-center justify-center flex-shrink-0">
+                    <span className="h-10 w-10 sm:h-12 sm:w-12 rounded-lg bg-gradient-to-br from-orange-500 to-red-600 flex items-center justify-center flex-shrink-0">
                       <span className="text-white text-xs sm:text-sm">⛰️</span>
-                    </div>
+                    </span>
                   )}
-                  <div className="flex-1 min-w-0">
-                    <div className="font-medium text-xs sm:text-sm truncate">{mountain.name}</div>
-                    <div className="flex items-center gap-1.5 sm:gap-2 text-[10px] sm:text-xs text-black/70 mt-0.5 sm:mt-1">
+                  <span className="flex-1 min-w-0">
+                    <span className="block font-medium text-xs sm:text-sm truncate">{mountain.name}</span>
+                    <span className="flex items-center gap-1.5 sm:gap-2 text-[10px] sm:text-xs text-black/70 mt-0.5 sm:mt-1">
                       <span>⬆ {mountain.elevation_ft || `${mountain.elevation}ft`}</span>
                       {mountain.rank !== null && mountain.rank !== undefined && (
                         <span>• Rank #{mountain.rank}</span>
                       )}
-                    </div>
-                  </div>
-                </div>
-              </div>
+                    </span>
+                  </span>
+                </span>
+              </button>
             ))}
           </div>
         </div>

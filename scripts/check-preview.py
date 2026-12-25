@@ -78,6 +78,20 @@ async def check(endpoint, require_alpic_assets, check_weather, protocol, alpic_o
                         assert value["forecast"] and value["forecast"][0]["start_time"], name
                         assert value["source"] == "National Weather Service", name
                 print(f"{name}: verified")
+            shortlist = await mcp.call_tool("get_mountain_routes", {
+                "mountain_range": "Sawatch",
+                "max_distance": 10,
+                "order_by": "roundtrip_distance",
+                "order_direction": "DESC",
+                "limit": 5,
+            })
+            assert not shortlist.is_error and shortlist.structured_content, "Route shortlist failed."
+            miles = [route["roundtrip_distance"] for route in shortlist.structured_content["routes"]]
+            assert len(miles) >= 2 and max(miles) <= 10, "Route shortlist filter"
+            assert miles == sorted(miles, reverse=True), "Route shortlist ordering"
+            empty = await mcp.call_tool("get_mountains", {"name_search": "14ers-fixture-no-summit"})
+            assert not empty.is_error and empty.structured_content == {"mountains": []}, "Empty search"
+            print("Route filtering, route ordering, and empty search: verified.")
             print(f"MCP {mcp.protocol_version} verified.")
 
 

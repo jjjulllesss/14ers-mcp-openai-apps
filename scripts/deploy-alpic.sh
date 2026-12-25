@@ -2,7 +2,22 @@
 set -euo pipefail
 
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
-preview_host=14ers-mcp-openai-app-0ed13284.alpic.live
+deployment_host=14ers-mcp-openai-app-0ed13284.alpic.live
+environment_id=env_iq6estb76kd1bgxox5if1
+production=false
+if [[ ${1:-} == --production ]]; then
+    production=true
+    deployment_host=14ers.alpic.live
+    environment_id=env_dsz6we6p99pj2ljh23742
+    shift
+fi
+if [[ "$production" == true && $# == 0 ]]; then
+    main_sha=$(git -C "$root" ls-remote --exit-code origin refs/heads/main | cut -f1)
+    if [[ $(git -C "$root" rev-parse HEAD) != "$main_sha" ]]; then
+        printf 'Production requires the commit currently on origin/main.\n' >&2
+        exit 1
+    fi
+fi
 cli=(npx --yes alpic@1.198.7)
 if command -v alpic >/dev/null; then
     cli=(alpic)
@@ -27,7 +42,7 @@ elif [[ $# == 0 ]]; then
     mkdir -m 755 "$payload"
     stage_only=false
 else
-    printf 'Usage: %s [--stage EMPTY_DIRECTORY]\n' "$0" >&2
+    printf 'Usage: %s [--production] [--stage EMPTY_DIRECTORY]\n' "$0" >&2
     exit 2
 fi
 
@@ -47,16 +62,16 @@ sed '/^assets\/\*\.js$/d; /^assets\/\*\.css$/d' "$payload/.gitignore" > "$payloa
 mv "$payload/.gitignore.tmp" "$payload/.gitignore"
 (
     cd "$root"
-    env -u ALPIC_API_KEY ALPIC_HOST="$preview_host" WIDGET_OUTPUT_DIR="$payload/assets" \
+    env -u ALPIC_API_KEY ALPIC_HOST="$deployment_host" WIDGET_OUTPUT_DIR="$payload/assets" \
         node node_modules/tsx/dist/cli.mjs build-all.mts --alpic
 )
 
 if [[ "$stage_only" == true ]]; then
-    printf 'Alpic preview payload prepared at %s\n' "$payload"
+    printf 'Alpic payload for %s prepared at %s\n' "$deployment_host" "$payload"
     exit 0
 fi
 
 cd "$payload"
 "${cli[@]}" deploy --non-interactive --runtime python3.13 \
     --project-id prj_5nvre3ky5gyv0kubfehu7 \
-    --environment-id env_iq6estb76kd1bgxox5if1
+    --environment-id "$environment_id"

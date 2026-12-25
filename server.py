@@ -206,6 +206,16 @@ _MOUNTAINS_RANK_FILTERS = {
 _ROUTES_SELECT_FIELDS = "mountain_name, route_name, route_difficulty, roundtrip_distance, elevation_gain, mountain_range, snow, snow_difficulty, risk_factor_exposure, risk_factor_rockfall, risk_factor_route_finding, risk_factor_commitment, route_url, standard"
 _ROUTES_VALID_ORDER_BY = {"roundtrip_distance", "elevation_gain", "route_difficulty", "mountain_name"}
 _ROUTES_VALID_ORDER_DIRECTION = {"ASC", "DESC"}
+_ROUTES_DIFFICULTY_ORDER = """CASE lower(route_difficulty)
+    WHEN 'class 1' THEN 1
+    WHEN 'class 2' THEN 2
+    WHEN 'difficult class 2' THEN 2.5
+    WHEN 'easy class 3' THEN 2.75
+    WHEN 'class 3' THEN 3
+    WHEN 'class 4' THEN 4
+    WHEN 'class 5' THEN 5
+END"""
+
 _ROUTES_MAX_LIMIT = 1000
 
 # Constants for weather
@@ -441,32 +451,6 @@ def _routes_format_row(row: Tuple) -> str:
     return "\n".join(f"{k}: {v}" for k, v in fields.items() if v is not None)
 
 
-def _get_difficulty_level(route_difficulty: str) -> int:
-    """Extract numeric difficulty level from route difficulty string for sorting."""
-    if not route_difficulty:
-        return 999  # Put unknown difficulties at the end
-    
-    route_difficulty_lower = route_difficulty.lower()
-    
-    # Extract class number from strings like "Class 1", "Class 2", etc.
-    if "class 1" in route_difficulty_lower or "easy class 1" in route_difficulty_lower:
-        return 1
-    elif "class 2" in route_difficulty_lower:
-        if "difficult" in route_difficulty_lower:
-            return 2.5  # Difficult Class 2 is between 2 and 3
-        return 2
-    elif "class 3" in route_difficulty_lower:
-        if "easy" in route_difficulty_lower:
-            return 2.5  # Easy Class 3 is between 2 and 3
-        return 3
-    elif "class 4" in route_difficulty_lower:
-        return 4
-    elif "class 5" in route_difficulty_lower:
-        return 5
-    
-    return 999  # Unknown difficulty at the end
-
-
 def _routes_row_to_dict(row: Tuple) -> Dict[str, Any]:
     """Convert a route row to a dictionary for structured content."""
     mountain_name, route_name, route_difficulty, roundtrip_distance, elevation_gain, range_val, snow, snow_difficulty, risk_exposure, risk_rockfall, risk_route_finding, risk_commitment, route_url, standard = row
@@ -544,7 +528,7 @@ async def _query_mountains(arguments: Dict) -> types.CallToolResult:
     """Query the mountains table with optional filters and sorting."""
     
     # Extract arguments (already validated by Pydantic with defaults applied)
-    limit = arguments.get("limit", 10)
+    limit = arguments.get("limit") or 10
     rank_filter = arguments.get("rank_filter")
     order_by = arguments.get("order_by", "elevation")
     order_direction = arguments.get("order_direction", "DESC")
@@ -640,7 +624,7 @@ async def _query_mountain_routes(arguments: Dict) -> types.CallToolResult:
     """Query the routes table with optional filters and sorting."""
     
     # Extract arguments (already validated by Pydantic with defaults applied)
-    limit = arguments.get("limit", 10)
+    limit = arguments.get("limit") or 10
     order_by = arguments.get("order_by", "mountain_name")
     order_direction = arguments.get("order_direction", "ASC")
 
@@ -698,9 +682,14 @@ async def _query_mountain_routes(arguments: Dict) -> types.CallToolResult:
         query += " AND elevation_gain <= %s"
         params.append(arguments.get("max_elevation_gain"))
     
-    # Add ordering (already validated by Pydantic)
-    query += f" ORDER BY {order_by} {order_direction}"
-    
+    # Apply the requested ordering before LIMIT so the shortlist obeys it.
+    sort_column = _ROUTES_DIFFICULTY_ORDER if order_by == "route_difficulty" else order_by
+    query += (
+        f" ORDER BY {sort_column} {order_direction} NULLS LAST, "
+        f"standard DESC NULLS LAST, {_ROUTES_DIFFICULTY_ORDER} ASC NULLS LAST, "
+        "mountain_name ASC, route_name ASC"
+    )
+
     # Add limit
     if limit and limit > 0:
         query += " LIMIT %s"
@@ -720,32 +709,11 @@ async def _query_mountain_routes(arguments: Dict) -> types.CallToolResult:
                 structured_content={"routes": []},
             )
         else:
-            # Sort results: standard routes first, then by difficulty level
-            # Create list of (row, sort_key) tuples for sorting
-            def get_sort_key(row: Tuple) -> Tuple[bool, float, str]:
-                """Return sort key: (is_standard, difficulty_level, route_name) for stable sorting."""
-                # Extract standard flag (False sorts before True, so we negate to put True first)
-                standard = row[13]  # standard is the 14th field (0-indexed: 13)
-                is_standard = bool(standard) if standard is not None else False
-                
-                # Extract difficulty level
-                route_difficulty = row[2]  # route_difficulty is the 3rd field (0-indexed: 2)
-                difficulty_level = _get_difficulty_level(route_difficulty) if route_difficulty else 999
-                
-                # Use route_name for stable sorting
-                route_name = row[1]  # route_name is the 2nd field (0-indexed: 1)
-                
-                # Return tuple: (not is_standard so True comes first, difficulty_level, route_name)
-                return (not is_standard, difficulty_level, route_name or "")
-            
-            # Sort results
-            sorted_results = sorted(results, key=get_sort_key)
-            
-            formatted_routes = [_routes_format_row(row) for row in sorted_results]
-            result_text = f"Found {len(sorted_results)} route(s):\n\n" + "\n\n".join(formatted_routes)
+            formatted_routes = [_routes_format_row(row) for row in results]
+            result_text = f"Found {len(results)} route(s):\n\n" + "\n\n".join(formatted_routes)
             
             # Convert results to structured format
-            routes_data = [_routes_row_to_dict(row) for row in sorted_results]
+            routes_data = [_routes_row_to_dict(row) for row in results]
             
             structured_content = {"routes": routes_data}
             
