@@ -1,3 +1,4 @@
+import { forecastPeriods, formatForecastTime, type WeatherData } from "../weather-data";
 import { useWidget } from "../widget-bridge";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -8,28 +9,6 @@ import useEmblaCarousel from "embla-carousel-react";
 
 // Fixed height for all widgets (except map)
 const WIDGET_FIXED_HEIGHT = "400px";
-
-interface WeatherPeriod {
-  name?: string;
-  temperature?: number | { value?: number; unitCode?: string };
-  temperatureUnit?: string;
-  wind_speed?: string;
-  wind_direction?: string;
-  short_forecast?: string;
-  detailed_forecast?: string;
-  probabilityOfPrecipitation?: number | { value?: number; unitCode?: string };
-  icon?: string;
-}
-
-interface WeatherData {
-  mountain_name: string;
-  location: {
-    latitude: number;
-    longitude: number;
-  };
-  current_conditions: WeatherPeriod;
-  forecast: WeatherPeriod[];
-}
 
 interface ToolOutput {
   weather: WeatherData;
@@ -107,13 +86,7 @@ function App() {
     return () => clearTimeout(timeoutId);
   }, [emblaApi, weather]);
 
-  // Combine current conditions and forecast into a single array for the carousel
-  const allPeriods: (WeatherPeriod & { isCurrent?: boolean })[] = weather
-    ? [
-        { ...weather.current_conditions, name: "Current", isCurrent: true },
-        ...weather.forecast,
-      ]
-    : [];
+  const allPeriods = weather ? forecastPeriods(weather) : [];
 
   if (error) return <p role="status" className="p-4 text-sm">{error}</p>;
 
@@ -157,7 +130,8 @@ function App() {
         </div>
         <div className="min-w-0 flex-1">
           <div className="text-sm sm:text-base md:text-lg font-medium truncate">Weather Forecast</div>
-          <div className="text-xs sm:text-sm text-black/60 truncate">{weather.mountain_name}</div>
+          <div className="text-xs sm:text-sm text-black/60 truncate">{weather.mountain_name} · {weather.source ?? "National Weather Service"}</div>
+          {weather.updated_at && <div className="text-xs text-black/60">Updated {formatForecastTime(weather.updated_at, weather.time_zone)}</div>}
         </div>
       </div>
 
@@ -168,6 +142,8 @@ function App() {
             const temp = extractTemperature(period.temperature);
             const tempUnit = extractTemperatureUnit(period.temperature, period.temperatureUnit || "F");
             const pop = extractProbability(period.probabilityOfPrecipitation);
+            const start = formatForecastTime(period.start_time, weather.time_zone);
+            const end = formatForecastTime(period.end_time, weather.time_zone);
             
             return (
               <div
@@ -186,8 +162,13 @@ function App() {
                   )}
                   <div className="mt-2 sm:mt-4 text-center">
                     <div className="text-sm sm:text-base md:text-lg font-semibold text-black">
-                      {period.name || (period.isCurrent ? "Current" : "Forecast")}
+                      {period.name || "Forecast"}
                     </div>
+                    {(start || end) && (
+                      <div className="text-[10px] sm:text-xs text-black/70">
+                        {[start, end].filter(Boolean).join(" – ")}
+                      </div>
+                    )}
                     {temp !== null && (
                       <div className="text-xl sm:text-2xl font-bold text-black mt-0.5 sm:mt-1">
                         {temp}°{tempUnit}

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "colorado-14ers",
+  "version": "1.0.0",
+  "description": "Compare Colorado 14er peaks and routes, and look up National Weather Service forecasts.",
+  "repository": "https://github.com/jjjulllesss/14ers-mcp-openai-apps",
+  "license": "ISC",
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Colorado 14ers",
+        "shortDescription": "Find Colorado 14ers, compare routes and check forecasts.",
+        "defaultPrompt": [
+          "Compare Class 1 routes in the Sawatch Range under 10 miles.",
+          "Show Mt. Elbert and its standard routes.",
+          "Show the National Weather Service forecast periods for Mt. Elbert."
+        ]
+      }
+    }
+  }
+}

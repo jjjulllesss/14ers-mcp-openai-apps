@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "14ers": {
+      "type": "streamable-http",
+      "url": "https://14ers.alpic.live/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": { "type": "none" }
+        }
+      }
+    }
+  }
+}

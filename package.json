@@ -5,6 +5,7 @@
   "main": "server.py",
   "scripts": {
     "build": "tsx ./build-all.mts",
+    "build:alpic": "tsx ./build-all.mts --alpic",
     "build:supabase": "tsx ./build-all.mts --supabase",
     "upload:supabase": "node upload-to-supabase.mjs",
     "deploy:supabase": "pnpm run build:supabase && pnpm run upload:supabase",
