@@ -181,3 +181,20 @@ enables the new revision only for clients named with the `openai-mcp` prefix.
 With `--protocol auto --alpic-openai-client`, the check verifies discovery
 selects the new revision. For custom hosts outside Alpic, set
 `MCP_ALLOWED_HOSTS` to the exact hostname.
+
+### Skills over MCP
+
+The stateless server advertises the Skills extension to compatible MCP
+2026-07-28 clients. It exposes `skill://plan-a-14er/SKILL.md` from the same
+source file included in the portable ChatGPT plugin. The terminal check can
+verify discovery, file integrity, and parity with that packaged skill:
+
+```bash
+uv run --frozen python scripts/check-preview.py \
+  https://14ers-mcp-openai-app-0ed13284.alpic.live/mcp \
+  --alpic-assets --weather --alpic-openai-client --protocol auto --skills
+```
+
+The OpenAI client prefix exercises Alpic's modern gateway path. Whether the
+skill loads automatically depends on the client. The plugin ZIP carries the
+workflow for hosts that install skills from the package.

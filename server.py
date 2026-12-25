@@ -10,7 +10,8 @@ import re
 
 import mcp.types as types
 from mcp import MCPError
-from mcp.server import Server, ServerRequestContext
+from mcp.extensions.skills.server import Skills
+from mcp.server import Server, ServerRequestContext, apply_extensions
 from mcp.server.lowlevel.server import CacheHint
 from mcp.server.transport_security import TransportSecuritySettings
 from dotenv import load_dotenv
@@ -1393,6 +1394,12 @@ mcp_server = Server(
     on_list_resources=_list_resources,
     on_read_resource=_handle_read_resource,
 )
+
+# Serve the same workflow that is packaged in the ChatGPT plugin. The explicit
+# mapping keeps unrelated files out of the public MCP resource catalog.
+skill_path = "plan-a-14er/SKILL.md"
+skill_file = Path(__file__).resolve().parent / "skills" / skill_path
+apply_extensions(mcp_server, [Skills({skill_path: skill_file.read_text(encoding="utf-8")})])
 
 # Alpic supplies the deployment hostname and any custom domains. For other
 # hosts, set MCP_ALLOWED_HOSTS to a comma-separated list of exact hostnames.

@@ -5,10 +5,12 @@ import asyncio
 import base64
 import hashlib
 from html.parser import HTMLParser
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
 from mcp import Client
+from mcp.extensions.skills.client import SkillsClientExtension
 from mcp.types import Implementation
 
 
@@ -25,13 +27,16 @@ class WidgetAssets(HTMLParser):
             self.entries[attrs["href"]] = attrs.get("integrity")
 
 
-async def check(endpoint, require_alpic_assets, check_weather, protocol, alpic_openai_client):
+async def check(endpoint, require_alpic_assets, check_weather, protocol, alpic_openai_client, check_skills):
     client_info = (
         Implementation(name="openai-mcp-14ers-preview-check", version="1.0")
         if alpic_openai_client else None
     )
     async with httpx.AsyncClient(timeout=20, follow_redirects=False) as http:
-        async with Client(endpoint, mode=protocol, read_timeout_seconds=20, client_info=client_info) as mcp:
+        extensions = [SkillsClientExtension()] if check_skills else None
+        async with Client(
+            endpoint, mode=protocol, read_timeout_seconds=20, client_info=client_info, extensions=extensions
+        ) as mcp:
             if alpic_openai_client and protocol == "auto":
                 assert mcp.protocol_version == "2026-07-28", "Modern discovery fell back to legacy MCP."
             tools = {tool.name: tool for tool in (await mcp.list_tools()).tools}
@@ -92,7 +97,23 @@ async def check(endpoint, require_alpic_assets, check_weather, protocol, alpic_o
             empty = await mcp.call_tool("get_mountains", {"name_search": "14ers-fixture-no-summit"})
             assert not empty.is_error and empty.structured_content == {"mountains": []}, "Empty search"
             print("Route filtering, route ordering, and empty search: verified.")
+            if check_skills:
+                assert mcp.protocol_version == "2026-07-28", "Skills check requires modern MCP."
+                await verify_skill(mcp)
             print(f"MCP {mcp.protocol_version} verified.")
+
+
+async def verify_skill(client):
+    assert SkillsClientExtension.identifier in (client.server_capabilities.extensions or {}), "Skills not advertised."
+    skills = client.extension(SkillsClientExtension)
+    uri = "skill://plan-a-14er/SKILL.md"
+    catalog = await skills.list_skills()
+    assert [skill.uri for skill in catalog.skills] == [uri], "Unexpected Skills catalog."
+    skill = (await skills.get_skill(uri)).skill
+    resource = await skills.read_file(skill, "SKILL.md")
+    packaged_skill = Path(__file__).resolve().parents[1] / "skills" / "plan-a-14er" / "SKILL.md"
+    assert resource.text == packaged_skill.read_text(encoding="utf-8"), "The published skill differs from the plugin."
+    print("Skills discovery, manifest integrity, and SKILL.md: verified.")
 
 
 if __name__ == "__main__":
@@ -105,5 +126,6 @@ if __name__ == "__main__":
         "--alpic-openai-client", action="store_true",
         help="Exercise Alpic's documented openai-mcp-prefixed client path",
     )
+    parser.add_argument("--skills", action="store_true", help="Check discovery and verified reading of the MCP skill")
     args = parser.parse_args()
-    asyncio.run(check(args.endpoint, args.alpic_assets, args.weather, args.protocol, args.alpic_openai_client))
+    asyncio.run(check(args.endpoint, args.alpic_assets, args.weather, args.protocol, args.alpic_openai_client, args.skills))
