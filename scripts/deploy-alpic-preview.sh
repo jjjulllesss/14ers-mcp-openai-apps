@@ -36,6 +36,10 @@ if ! git -C "$root" diff --quiet HEAD --; then
     exit 1
 fi
 
+# The payload contains tracked source and generated public assets only. Make
+# it readable after Alpic extracts it under its separate runtime account.
+umask 022
+chmod a+rx "$payload"
 git -C "$root" archive HEAD | tar -xf - -C "$payload"
 # Generated widget files are ignored in the Git checkout but needed by Alpic's
 # upload. Keep the remaining rules, including the exclusions for secrets.
