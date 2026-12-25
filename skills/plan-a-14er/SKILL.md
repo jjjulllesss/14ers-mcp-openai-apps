@@ -1,13 +1,33 @@
 ---
 name: plan-a-14er
-description: Help compare Colorado 14er routes and prepare for a potential outing using 14ers route data and the National Weather Service forecast. Use when someone asks which 14er to choose, compares routes, or plans a hike for a specific date.
+description: Plan a Colorado 14er outing or compare routes using 14ers.com-linked peak and route records and National Weather Service forecasts. Use when someone names a summit, asks which route fits their experience or constraints, or wants to prepare for a specific date.
 ---
 
-# Prepare for a Colorado 14er outing
+# Plan a Colorado 14er outing
 
-1. Use the user's stated experience, location, distance and elevation-gain limits, and intended date. Ask for the missing constraint only when it would materially change the shortlist. Use the selected summit from the 14ers widget when the user says “this one.” If the summit is ambiguous, ask which one they mean before looking up its weather.
-2. Use `get_mountains` for geographic discovery, `get_mountain_info` for a named peak, and `get_mountain_routes` for route comparison. Pass any supported filters the user supplied. Compare up to three relevant routes using round-trip miles, elevation gain, difficulty class, exposure, route-finding and the route link when available. Mark unknown values explicitly.
-3. For a selected summit and date, call `get_mountain_weather`. Match the date to forecast periods in the summit's local time zone. Describe the data as a National Weather Service forecast for the grid point and include its validity window and update time when available. Say when the requested date is outside the returned window or the forecast is unavailable.
-4. Summarize the trade-offs and provide the available source links. Route descriptions and the forecast do not establish current trail, snow, avalanche, road or access conditions. Treat these as separate checks and avoid declaring a route safe from the forecast alone.
+Organize the answer around the summit, the route, current conditions and access, and the forecast. Keep the route comparison readable in text as well as in the widget. Use English unless the user asks for another language.
 
-Reply in the user's language. Prefer a short comparison when several routes qualify. Keep the primary result readable in text as well as in the widget.
+## 1. Identify the summit and the outing
+
+- Use the user's experience, season or date, starting area, and limits for round-trip mileage and elevation gain. Ask a focused question only if the missing detail would change the shortlist.
+- Use `get_mountains` for geographic discovery and `get_mountain_info` for a named summit. Resolve “this one” to the summit selected in the 14ers widget. If a name matches multiple peaks, ask which one before choosing an itinerary or obtaining a forecast.
+- Keep the exact summit and route names returned by the tools. Link the 14ers.com peak page from `mountain_url` when available.
+
+## 2. Compare the routes
+
+- Call `get_mountain_routes` with the user's supported filters, such as range, difficulty class, maximum distance or gain, and snow or standard-route preference. Compare up to three routes that fit.
+- Include **route name and link**, **class**, **round-trip miles**, and **elevation gain in feet**. When available, report **exposure**, **rockfall**, **route finding**, and **commitment** as separate ratings. Make missing values explicit.
+- Label the standard route when the source identifies it. Explain alternate or snow-route trade-offs using the returned fields. A standard-route label describes the route option and does not establish how suitable it is for this outing. Treat class, mileage, elevation gain, and the four risk ratings as separate factors.
+- Use `route_url` for the individual route description. Avoid inventing junctions, trailhead distances, or rating values that the tools did not return.
+
+## 3. Check conditions and access
+
+- Identify which details still need a dated source check for the chosen route and trailhead. Use the linked 14ers.com pages as starting points for recent peak conditions reports, trip reports, and trailhead access information. Treat user-supplied reports as observations specific to the reporter's date and route.
+- Where relevant, verify road surface and vehicle access, parking or shuttle arrangements, seasonal gates, closures or permits, and recent snow or ice. Check the responsible land manager for current access restrictions and the Colorado Avalanche Information Center for avalanche information when relevant.
+- The 14ers tools return route records and forecasts. If no current report or access source was consulted, label those items **unverified**. Keep the route's snow designation separate from an observation of snow on the ground.
+
+## 4. Check the forecast and summarize
+
+- For a selected summit and date, call `get_mountain_weather`. Match the date to the forecast periods in the summit's local time zone. Give the relevant validity window, forecast update time, and NWS source link when available.
+- Describe the result as an NWS forecast for the grid point. State whether the requested date is outside the returned window or the forecast is unavailable. Use wind, precipitation and thunderstorms when they are relevant to the user's plan, without judging a route safe from the forecast alone.
+- Finish with the main trade-off and the checks that could change the choice. Keep route facts, dated observations, and forecasts attributed to their own sources.
