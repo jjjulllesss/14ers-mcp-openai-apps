@@ -3,12 +3,12 @@ set -euo pipefail
 
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 deployment_host=14ers-mcp-openai-app-0ed13284.alpic.live
-environment_id=env_iq6estb76kd1bgxox5if1
+environment_name="MCP Apps Preview"
 production=false
 if [[ ${1:-} == --production ]]; then
     production=true
     deployment_host=14ers.alpic.live
-    environment_id=env_dsz6we6p99pj2ljh23742
+    environment_name=Production
     shift
 fi
 if [[ "$production" == true && $# == 0 ]]; then
@@ -32,10 +32,35 @@ if [[ ${1:-} == --stage && $# == 2 ]]; then
     fi
     stage_only=true
 elif [[ $# == 0 ]]; then
+    project_id=${ALPIC_PROJECT_ID:-}
+    if [[ -z "$project_id" ]]; then
+        printf 'Set ALPIC_PROJECT_ID in your local deployment environment.\n' >&2
+        exit 1
+    fi
     if ! identity=$("${cli[@]}" whoami 2>&1) || [[ "$identity" == *"Not logged in"* ]]; then
         printf 'Alpic CLI authentication required. Run alpic login or configure ALPIC_API_KEY.\n' >&2
         exit 1
     fi
+    environment_id=$(
+        "${cli[@]}" environment inspect --non-interactive --project-id "$project_id" \
+            --environment-name "$environment_name" --json |
+        python3 -c '
+import json
+import sys
+from urllib.parse import urlsplit
+
+target = json.load(sys.stdin)
+project, name, hostname = sys.argv[1:]
+if (
+    target.get("projectId") != project
+    or target.get("name") != name
+    or urlsplit(target.get("mcpServerUrl") or "").hostname != hostname
+    or (name == "Production" and target.get("sourceBranch") != "main")
+):
+    sys.exit("The Alpic project, branch, or environment does not match the release target.")
+print(target["id"])
+' "$project_id" "$environment_name" "$deployment_host"
+    )
     staging_root=$(mktemp -d)
     trap 'rm -rf -- "$staging_root"' EXIT
     payload="$staging_root/source"
@@ -73,5 +98,5 @@ fi
 
 cd "$payload"
 "${cli[@]}" deploy --non-interactive --runtime python3.13 \
-    --project-id prj_5nvre3ky5gyv0kubfehu7 \
+    --project-id "$project_id" \
     --environment-id "$environment_id"
