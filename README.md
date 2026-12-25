@@ -40,11 +40,10 @@ The Colorado 14ers MCP Server is a specialized tool that connects ChatGPT to a r
 
 ### 🌤️ Weather Intelligence
 
-**Get Weather** - Real-time weather forecasts for any 14er:
-- Current conditions and multi-day forecasts
-- Temperature, wind speed, and wind direction
-- Detailed weather descriptions with visual indicators
-- Best day recommendations based on weather conditions
+**Get Weather** retrieves National Weather Service forecast periods for a 14er:
+- Local validity windows, forecast update time, and source
+- Temperature, wind speed and direction, and precipitation probability
+- Forecast descriptions and a link to the source in the tool results
 
 ## Interactive Widgets
 
@@ -77,7 +76,7 @@ An interactive list widget displaying route information:
 
 ### Weather Widget
 An interactive carousel widget for weather forecasts:
-- Current conditions and multi-day forecasts
+- Local validity windows for the available forecast periods
 - Visual weather icons and emoji indicators
 - Temperature, wind, and precipitation data
 - Horizontal scrolling carousel interface
@@ -91,7 +90,7 @@ An interactive carousel widget for weather forecasts:
 - **Styling**: Tailwind CSS with mobile-first responsive design
 - **Mapping**: Leaflet.js for interactive maps
 - **Carousel**: Embla Carousel for weather forecast navigation
-- **Deployment**: Supabase Storage for static assets, Alpic for MCP server hosting
+- **Deployment**: Alpic hosts the MCP server and packaged widget assets. Supabase serves the database and mountain images.
 - **Build System**: Vite bundles named by content hash and verified by subresource integrity
 
 ## Data Sources
@@ -111,16 +110,17 @@ The server connects to a comprehensive PostgreSQL database containing:
 - **Mountain Research**: "Tell me about Longs Peak and show me its routes"
 - **Adventure Planning**: "Find the easiest routes for beginners in the Front Range"
 
-## Building and publishing widgets
+## Build the widgets
 
-Use Node.js 22.12 or later and pnpm. The widgets use the [MCP Apps bridge](https://developers.openai.com/apps-sdk/build/chatgpt-ui) for tool results, follow-up tool calls, and display modes. The server advertises the standard widget format once it sees newly built templates. Older checked-in templates keep their existing ChatGPT format during the rollout.
+Use Node.js 22.12 or later and pnpm. Run `pnpm install --frozen-lockfile` and
+`pnpm run tsc`. The widgets use the [MCP Apps bridge](https://developers.openai.com/apps-sdk/build/chatgpt-ui)
+for tool results, follow-up tool calls, and display modes.
 
-1. Run `pnpm install --frozen-lockfile`, then `pnpm run tsc` to check the frontend.
-2. Run `pnpm run build:supabase` to generate the four HTML templates and content-hashed bundles.
-3. Set `SUPABASE_SECRET_KEY` in the trusted publishing environment using your 14ers project’s [Supabase API Keys](https://supabase.com/dashboard/project/kxvaohpqmhdtptwnaoyb/settings/api-keys). Run `pnpm run upload:supabase` to publish the bundles to the public `widgets` bucket. Keep the key out of the frontend and Alpic runtime.
-4. Commit the four generated `assets/*.html` templates after the upload succeeds. Deploy that revision to an Alpic preview and connect its HTTPS `/mcp` endpoint in ChatGPT developer mode. Refresh the connector metadata after deploying, then test the map in inline and fullscreen modes, mountain details, opening routes and weather from mountain details, and external route links. Set `MCP_WIDGET_DOMAIN` if the app domain differs from `https://14ers.alpic.live`.
-
-The HTML templates pin their JS and CSS to the exact built contents. Keep older bundles available while previously rendered widgets or rollback revisions reference them. The production database continues to use its PostgreSQL connection settings.
+The terminal deployment below builds and uploads the widgets with the server.
+The Supabase uploader remains available for releases using the earlier
+storage workflow. The HTML templates pin their JS and CSS to exact built
+contents. Keep published bundles available while cached widgets or rollback
+revisions reference them.
 
 ## Test the ChatGPT plugin
 
@@ -149,13 +149,17 @@ With Node and the locked pnpm dependencies installed, run:
 
 ```bash
 alpic whoami
-bash scripts/deploy-alpic-preview.sh
+bash scripts/deploy-alpic.sh
 ```
 
 Sign in with `alpic login` once or supply `ALPIC_API_KEY` through your secret
 store. The script deploys the current Git commit to the existing 14ers
 preview environment. Use `--stage /path/to/empty-directory` to prepare and
-inspect its payload without an Alpic login or deployment.
+inspect its payload without an Alpic login or deployment. After review and
+merge, `bash scripts/deploy-alpic.sh --production` requires the exact commit
+on `origin/main` before it deploys. The same terminal check accepts the
+production URL. Before switching versions, allow cached views that still use
+the previous asset URLs to age out or retain those assets for rollback.
 
 Verify the result:
 
