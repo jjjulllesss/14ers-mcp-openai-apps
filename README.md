@@ -153,7 +153,8 @@ bash scripts/deploy-alpic.sh
 ```
 
 Sign in with `alpic login` once or supply `ALPIC_API_KEY` through your secret
-store. The script deploys the current Git commit to the existing 14ers
+store and set `ALPIC_PROJECT_ID` in your local deployment environment. The
+script deploys the current Git commit to the existing 14ers
 preview environment. Use `--stage /path/to/empty-directory` to prepare and
 inspect its payload without an Alpic login or deployment. After review and
 merge, `bash scripts/deploy-alpic.sh --production` requires the exact commit
