@@ -3,6 +3,10 @@ set -euo pipefail
 
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 preview_host=14ers-mcp-openai-app-0ed13284.alpic.live
+cli=(npx --yes alpic@1.198.7)
+if command -v alpic >/dev/null; then
+    cli=(alpic)
+fi
 
 if [[ ${1:-} == --stage && $# == 2 ]]; then
     mkdir -p "$2"
@@ -13,7 +17,10 @@ if [[ ${1:-} == --stage && $# == 2 ]]; then
     fi
     stage_only=true
 elif [[ $# == 0 ]]; then
-    alpic whoami >/dev/null
+    if ! identity=$("${cli[@]}" whoami 2>&1) || [[ "$identity" == *"Not logged in"* ]]; then
+        printf 'Alpic CLI authentication required. Run alpic login or configure ALPIC_API_KEY.\n' >&2
+        exit 1
+    fi
     payload=$(mktemp -d)
     trap 'rm -rf -- "$payload"' EXIT
     stage_only=false
@@ -30,7 +37,8 @@ fi
 git -C "$root" archive HEAD | tar -xf - -C "$payload"
 # Generated widget files are ignored in the Git checkout but needed by Alpic's
 # upload. Keep the remaining rules, including the exclusions for secrets.
-sed -i '/^assets\/\*\.js$/d; /^assets\/\*\.css$/d' "$payload/.gitignore"
+sed '/^assets\/\*\.js$/d; /^assets\/\*\.css$/d' "$payload/.gitignore" > "$payload/.gitignore.tmp"
+mv "$payload/.gitignore.tmp" "$payload/.gitignore"
 (
     cd "$root"
     ALPIC_HOST="$preview_host" WIDGET_OUTPUT_DIR="$payload/assets" \
@@ -43,6 +51,6 @@ if [[ "$stage_only" == true ]]; then
 fi
 
 cd "$payload"
-alpic deploy --non-interactive --runtime python3.13 \
+"${cli[@]}" deploy --non-interactive --runtime python3.13 \
     --project-id prj_5nvre3ky5gyv0kubfehu7 \
     --environment-id env_iq6estb76kd1bgxox5if1
