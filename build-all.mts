@@ -3,8 +3,8 @@ import react from "@vitejs/plugin-react";
 import fg from "fast-glob";
 import path from "path";
 import fs from "fs";
+import os from "node:os";
 import crypto from "crypto";
-import pkg from "./package.json" with { type: "json" };
 import tailwindcss from "@tailwindcss/vite";
 
 const entries = fg.sync("src/**/index.{tsx,jsx}");
@@ -20,8 +20,6 @@ const targets: string[] = [
   "routes",
   "weather",
 ];
-
-const builtNames: string[] = [];
 
 function wrapEntryPlugin(
   virtualId: string,
@@ -42,170 +40,150 @@ function wrapEntryPlugin(
         .map((css) => `import ${JSON.stringify(css)};`)
         .join("\n");
 
-      return `
- ${cssImports}
- export * from ${JSON.stringify(entryFile)};
-
- import * as __entry from ${JSON.stringify(entryFile)};
- export default (__entry.default ?? __entry.App);
-
- import ${JSON.stringify(entryFile)};
- `;
+      return `${cssImports}\nimport ${JSON.stringify(entryFile)};`;
     },
   };
 }
 
-fs.rmSync(outDir, { recursive: true, force: true });
-fs.mkdirSync(outDir, { recursive: true });
+const supabaseBase = "https://kxvaohpqmhdtptwnaoyb.supabase.co/storage/v1/object/public/widgets/";
+const configuredBase = process.argv.includes("--supabase")
+  ? supabaseBase
+  : (process.env.BASE_URL?.trim() || "http://localhost:4444");
+const baseUrl = new URL(configuredBase.replace(/\/+$/, "") + "/");
+if (
+  (baseUrl.protocol !== "https:" && baseUrl.origin !== "http://localhost:4444")
+  || baseUrl.username || baseUrl.password || baseUrl.search || baseUrl.hash
+  || !/^\/[a-zA-Z0-9_./-]*$/.test(baseUrl.pathname)
+) {
+  throw new Error("BASE_URL must be an HTTPS asset base URL or the local widget server.");
+}
 
-for (const file of entries) {
-  const name = path.basename(path.dirname(file));
-  if (targets.length && !targets.includes(name)) {
-    continue;
+const stagingDir = fs.mkdtempSync(path.join(os.tmpdir(), "14ers-widgets-"));
+try {
+  const builtNames: string[] = [];
+  for (const file of entries) {
+    const name = path.basename(path.dirname(file));
+    if (targets.length && !targets.includes(name)) {
+      continue;
+    }
+
+    const entryAbs = path.resolve(file);
+    const entryDir = path.dirname(entryAbs);
+
+    // Collect CSS for this entry using the glob(s) rooted at its directory
+    const perEntryCss = fg.sync(PER_ENTRY_CSS_GLOB, {
+      cwd: entryDir,
+      absolute: true,
+      dot: false,
+      ignore: PER_ENTRY_CSS_IGNORE,
+    });
+
+    // Global CSS (Tailwind, etc.), only include those that exist
+    const globalCss = GLOBAL_CSS_LIST.filter((p) => fs.existsSync(p));
+
+    // Final CSS list (global first for predictable cascade)
+    const cssToInclude = [...globalCss, ...perEntryCss].filter((p) =>
+      fs.existsSync(p)
+    );
+
+    const virtualId = `\0virtual-entry:${entryAbs}`;
+
+    const createConfig = (): InlineConfig => ({
+      plugins: [
+        wrapEntryPlugin(virtualId, entryAbs, cssToInclude),
+        tailwindcss(),
+        react(),
+        {
+          name: "remove-manual-chunks",
+          outputOptions(options) {
+            if ("manualChunks" in options) {
+              delete (options as any).manualChunks;
+            }
+            return options;
+          },
+        },
+      ],
+      esbuild: {
+        jsx: "automatic",
+        jsxImportSource: "react",
+        target: "es2022",
+      },
+      build: {
+        target: "es2022",
+        outDir: stagingDir,
+        emptyOutDir: false,
+        assetsInlineLimit: 64 * 1024,
+        chunkSizeWarningLimit: 2000,
+        minify: "esbuild",
+        cssCodeSplit: false,
+        rollupOptions: {
+          input: virtualId,
+          output: {
+            format: "es",
+            entryFileNames: `${name}.js`,
+            inlineDynamicImports: true,
+            assetFileNames: (info) =>
+              (info.name || "").endsWith(".css")
+                ? `${name}.css`
+                : `[name]-[hash][extname]`,
+          },
+          preserveEntrySignatures: "allow-extension",
+          treeshake: true,
+        },
+      },
+    });
+
+    console.group(`Building ${name} (react)`);
+    await build(createConfig());
+    console.groupEnd();
+    builtNames.push(name);
+    console.log(`Built ${name}`);
   }
 
-  const entryAbs = path.resolve(file);
-  const entryDir = path.dirname(entryAbs);
+  const outputs = fs
+    .readdirSync(stagingDir)
+    .filter((f) => f.endsWith(".js") || f.endsWith(".css"))
+    .map((f) => path.join(stagingDir, f))
+    .filter((p) => fs.existsSync(p));
 
-  // Collect CSS for this entry using the glob(s) rooted at its directory
-  const perEntryCss = fg.sync(PER_ENTRY_CSS_GLOB, {
-    cwd: entryDir,
-    absolute: true,
-    dot: false,
-    ignore: PER_ENTRY_CSS_IGNORE,
-  });
+  // Cache immutable files by their actual contents instead of the package version.
+  const assetsByOutput = new Map<string, { filename: string; integrity: string }>();
+  for (const out of outputs) {
+    const { name, ext } = path.parse(out);
+    const digest = crypto.createHash("sha256").update(fs.readFileSync(out)).digest();
+    const filename = `${name}-${digest.toString("hex").slice(0, 20)}${ext}`;
+    fs.renameSync(out, path.join(stagingDir, filename));
+    assetsByOutput.set(`${name}${ext}`, { filename, integrity: `sha256-${digest.toString("base64")}` });
+  }
 
-  // Global CSS (Tailwind, etc.), only include those that exist
-  const globalCss = GLOBAL_CSS_LIST.filter((p) => fs.existsSync(p));
-
-  // Final CSS list (global first for predictable cascade)
-  const cssToInclude = [...globalCss, ...perEntryCss].filter((p) =>
-    fs.existsSync(p)
-  );
-
-  const virtualId = `\0virtual-entry:${entryAbs}`;
-
-  const createConfig = (): InlineConfig => ({
-    plugins: [
-      wrapEntryPlugin(virtualId, entryAbs, cssToInclude),
-      tailwindcss(),
-      react(),
-      {
-        name: "remove-manual-chunks",
-        outputOptions(options) {
-          if ("manualChunks" in options) {
-            delete (options as any).manualChunks;
-          }
-          return options;
-        },
-      },
-    ],
-    esbuild: {
-      jsx: "automatic",
-      jsxImportSource: "react",
-      target: "es2022",
-    },
-    build: {
-      target: "es2022",
-      outDir,
-      emptyOutDir: false,
-      chunkSizeWarningLimit: 2000,
-      minify: "esbuild",
-      cssCodeSplit: false,
-      rollupOptions: {
-        input: virtualId,
-        output: {
-          format: "es",
-          entryFileNames: `${name}.js`,
-          inlineDynamicImports: true,
-          assetFileNames: (info) =>
-            (info.name || "").endsWith(".css")
-              ? `${name}.css`
-              : `[name]-[hash][extname]`,
-        },
-        preserveEntrySignatures: "allow-extension",
-        treeshake: true,
-      },
-    },
-  });
-
-  console.group(`Building ${name} (react)`);
-  await build(createConfig());
-  console.groupEnd();
-  builtNames.push(name);
-  console.log(`Built ${name}`);
-}
-
-const outputs = fs
-  .readdirSync("assets")
-  .filter((f) => f.endsWith(".js") || f.endsWith(".css"))
-  .map((f) => path.join("assets", f))
-  .filter((p) => fs.existsSync(p));
-
-const h = crypto
-  .createHash("sha256")
-  .update(pkg.version, "utf8")
-  .digest("hex")
-  .slice(0, 4);
-
-console.group("Hashing outputs");
-for (const out of outputs) {
-  const dir = path.dirname(out);
-  const ext = path.extname(out);
-  const base = path.basename(out, ext);
-  const newName = path.join(dir, `${base}-${h}${ext}`);
-
-  fs.renameSync(out, newName);
-  console.log(`${out} -> ${newName}`);
-}
-console.groupEnd();
-
-console.log("new hash: ", h);
-
-const defaultBaseUrl = "http://localhost:4444";
-const baseUrlCandidate = process.env.BASE_URL?.trim() ?? "";
-const baseUrlRaw = baseUrlCandidate.length > 0 ? baseUrlCandidate : defaultBaseUrl;
-
-// Determine asset path prefix based on BASE_URL
-// For local development, use /assets/ prefix
-// For external storage (like Supabase), use direct path
-const isExternalStorage = baseUrlRaw !== defaultBaseUrl && 
-  (baseUrlRaw.startsWith("http://") || baseUrlRaw.startsWith("https://"));
-
-// Normalize base URL: ensure it ends with / for external storage, remove trailing slashes for local
-let normalizedBaseUrl: string;
-let assetPathPrefix: string;
-
-if (isExternalStorage) {
-  // For external storage, ensure base URL ends with / and use direct path
-  normalizedBaseUrl = baseUrlRaw.replace(/\/+$/, "") + "/";
-  assetPathPrefix = "";
-} else {
-  // For local development, remove trailing slashes and use /assets/ prefix
-  normalizedBaseUrl = baseUrlRaw.replace(/\/+$/, "") || defaultBaseUrl;
-  assetPathPrefix = "/assets/";
-}
-
-console.log(`Using BASE_URL ${normalizedBaseUrl} for generated HTML`);
-console.log(`Asset path prefix: ${assetPathPrefix || "(none - direct from base URL)"}`);
-
-for (const name of builtNames) {
-  const dir = outDir;
-  const hashedHtmlPath = path.join(dir, `${name}-${h}.html`);
-  const liveHtmlPath = path.join(dir, `${name}.html`);
-  const html = `<!doctype html>
-<html>
+  for (const name of builtNames) {
+    const js = assetsByOutput.get(`${name}.js`);
+    const css = assetsByOutput.get(`${name}.css`);
+    if (!js || !css) throw new Error(`Missing built assets for ${name}.`);
+    const html = `<!doctype html>
+<html lang="en">
 <head>
- <script type="module" src="${normalizedBaseUrl}${assetPathPrefix}${name}-${h}.js"></script>
- <link rel="stylesheet" href="${normalizedBaseUrl}${assetPathPrefix}${name}-${h}.css">
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <meta name="mcp-app-assets" content="${baseUrl.origin}">
+ <script type="module" src="${new URL(js.filename, baseUrl)}" integrity="${js.integrity}" crossorigin="anonymous"></script>
+ <link rel="stylesheet" href="${new URL(css.filename, baseUrl)}" integrity="${css.integrity}" crossorigin="anonymous">
 </head>
 <body>
  <div id="${name}-root"></div>
 </body>
 </html>
 `;
-  fs.writeFileSync(hashedHtmlPath, html, { encoding: "utf8" });
-  fs.writeFileSync(liveHtmlPath, html, { encoding: "utf8" });
-  console.log(`${liveHtmlPath}`);
-}
+    fs.writeFileSync(path.join(stagingDir, `${name}.html`), html, "utf8");
+  }
 
+  fs.mkdirSync(outDir, { recursive: true });
+  for (const { filename } of assetsByOutput.values()) {
+    fs.copyFileSync(path.join(stagingDir, filename), path.join(outDir, filename));
+  }
+  for (const name of builtNames) {
+    fs.copyFileSync(path.join(stagingDir, `${name}.html`), path.join(outDir, `${name}.html`));
+  }
+} finally {
+  fs.rmSync(stagingDir, { recursive: true, force: true });
+}

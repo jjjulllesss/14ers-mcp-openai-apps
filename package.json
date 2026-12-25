@@ -5,7 +5,7 @@
   "main": "server.py",
   "scripts": {
     "build": "tsx ./build-all.mts",
-    "build:supabase": "BASE_URL=https://kxvaohpqmhdtptwnaoyb.supabase.co/storage/v1/object/public/widgets tsx ./build-all.mts",
+    "build:supabase": "tsx ./build-all.mts --supabase",
     "upload:supabase": "node upload-to-supabase.mjs",
     "deploy:supabase": "pnpm run build:supabase && pnpm run upload:supabase",
     "deploy": "pnpm run deploy:supabase",
@@ -15,7 +15,7 @@
     "dev:server": "uv run uvicorn server:app --port 8000",
     "dev:ui": "pnpm run serve",
     "dev:ngrok": "ngrok start --config ngrok.yml server ui",
-    "tsc": "tsc -b",
+    "tsc": "tsc -p tsconfig.app.json && tsc -p tsconfig.node.json",
     "tsc:app": "tsc -p tsconfig.app.json",
     "tsc:node": "tsc -p tsconfig.node.json"
   },
@@ -38,11 +38,15 @@
     "vite": "^7.1.1"
   },
   "dependencies": {
-    "@openai/apps-sdk-ui": "^0.1.0",
+    "@modelcontextprotocol/ext-apps": "2.2.0",
+    "@openai/apps-sdk-ui": "^0.2.2",
     "@types/leaflet": "^1.9.8",
     "embla-carousel-react": "^8.0.0",
     "leaflet": "^1.9.4",
     "react": "^19.1.1",
     "react-dom": "^19.1.1"
+  },
+  "engines": {
+    "node": ">=22.12.0"
   }
 }

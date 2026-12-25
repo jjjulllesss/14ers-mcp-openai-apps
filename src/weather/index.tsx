@@ -1,3 +1,4 @@
+import { useWidget } from "../widget-bridge";
 import { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ShimmerText } from "@openai/apps-sdk-ui/components/ShimmerText";
@@ -34,37 +35,6 @@ interface ToolOutput {
   weather: WeatherData;
 }
 
-function waitForToolOutput(maxAttempts = 80, interval = 250): Promise<ToolOutput> {
-  return new Promise((resolve, reject) => {
-    // First, check immediately (data might already be available)
-    if ((window as any).openai?.toolOutput) {
-      resolve((window as any).openai.toolOutput);
-      return;
-    }
-
-    let attempts = 0;
-
-    const checkForData = () => {
-      attempts++;
-
-      if ((window as any).openai?.toolOutput) {
-        resolve((window as any).openai.toolOutput);
-        return;
-      }
-
-      if (attempts >= maxAttempts) {
-        reject(new Error("Tool output not available after waiting"));
-        return;
-      }
-
-      setTimeout(checkForData, interval);
-    };
-
-    // Start polling after initial check
-    setTimeout(checkForData, interval);
-  });
-}
-
 // Helper function to extract temperature value
 function extractTemperature(temp: number | { value?: number; unitCode?: string } | undefined): number | null {
   if (temp === undefined || temp === null) return null;
@@ -89,8 +59,8 @@ function extractProbability(pop: number | { value?: number; unitCode?: string } 
 }
 
 function App() {
-  const [weather, setWeather] = useState<WeatherData | null>(null);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const { data, error, isLoading } = useWidget<ToolOutput>("Weather Forecast");
+  const weather = data?.weather ?? null;
   const [emblaRef, emblaApi] = useEmblaCarousel({
     align: "center",
     loop: false,
@@ -100,20 +70,6 @@ function App() {
   });
   const [canPrev, setCanPrev] = useState(false);
   const [canNext, setCanNext] = useState(false);
-
-  useEffect(() => {
-    setIsLoading(true);
-    waitForToolOutput()
-      .then((data) => {
-        setWeather(data.weather || null);
-        setIsLoading(false);
-      })
-      .catch((error) => {
-        console.warn("Tool output not available:", error);
-        setWeather(null);
-        setIsLoading(false);
-      });
-  }, []);
 
   useEffect(() => {
     if (!emblaApi) return;
@@ -158,6 +114,8 @@ function App() {
         ...weather.forecast,
       ]
     : [];
+
+  if (error) return <p role="status" className="p-4 text-sm">{error}</p>;
 
   if (isLoading) {
     return (

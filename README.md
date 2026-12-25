@@ -82,7 +82,6 @@ An interactive carousel widget for weather forecasts:
 - Temperature, wind, and precipitation data
 - Horizontal scrolling carousel interface
 - Fully responsive design with optimized card sizes for mobile
-- "Recommendation of the Day" feature for best climbing conditions
 
 ## Technical Architecture
 
@@ -93,7 +92,7 @@ An interactive carousel widget for weather forecasts:
 - **Mapping**: Leaflet.js for interactive maps
 - **Carousel**: Embla Carousel for weather forecast navigation
 - **Deployment**: Supabase Storage for static assets, Alpic for MCP server hosting
-- **Build System**: Automated build and deployment pipeline with version hashing
+- **Build System**: Vite bundles named by content hash and verified by subresource integrity
 
 ## Data Sources
 
@@ -111,3 +110,14 @@ The server connects to a comprehensive PostgreSQL database containing:
 - **Weather Checking**: "What's the weather forecast for Mt. Elbert this weekend?"
 - **Mountain Research**: "Tell me about Longs Peak and show me its routes"
 - **Adventure Planning**: "Find the easiest routes for beginners in the Front Range"
+
+## Building and publishing widgets
+
+Use Node.js 22.12 or later and pnpm. The widgets use the [MCP Apps bridge](https://developers.openai.com/apps-sdk/build/chatgpt-ui) for tool results, follow-up tool calls, and display modes. The server advertises the standard widget format once it sees newly built templates. Older checked-in templates keep their existing ChatGPT format during the rollout.
+
+1. Run `pnpm install --frozen-lockfile`, then `pnpm run tsc` to check the frontend.
+2. Run `pnpm run build:supabase` to generate the four HTML templates and content-hashed bundles.
+3. Set `SUPABASE_SECRET_KEY` in the trusted publishing environment using your 14ers project’s [Supabase API Keys](https://supabase.com/dashboard/project/kxvaohpqmhdtptwnaoyb/settings/api-keys). Run `pnpm run upload:supabase` to publish the bundles to the public `widgets` bucket. Keep the key out of the frontend and Alpic runtime.
+4. Commit the four generated `assets/*.html` templates after the upload succeeds. Deploy that revision to an Alpic preview and connect its HTTPS `/mcp` endpoint in ChatGPT developer mode. Refresh the connector metadata after deploying, then test the map in inline and fullscreen modes, mountain details, opening routes and weather from mountain details, and external route links. Set `MCP_WIDGET_DOMAIN` if the app domain differs from `https://14ers.alpic.live`.
+
+The HTML templates pin their JS and CSS to the exact built contents. Keep older bundles available while previously rendered widgets or rollback revisions reference them. The production database continues to use its PostgreSQL connection settings.

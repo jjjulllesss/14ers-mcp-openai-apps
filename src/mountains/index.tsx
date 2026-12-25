@@ -1,4 +1,5 @@
-import { useEffect, useState, useRef } from "react";
+import { useWidget } from "../widget-bridge";
+import { useEffect, useMemo, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import { ShimmerText } from "@openai/apps-sdk-ui/components/ShimmerText";
 import { Button } from "@openai/apps-sdk-ui/components/Button";
@@ -24,64 +25,19 @@ interface ToolOutput {
   mountains: Mountain[];
 }
 
-function waitForToolOutput(maxAttempts = 40, interval = 250): Promise<ToolOutput> {
-  return new Promise((resolve, reject) => {
-    // First, check immediately (data might already be available)
-    if ((window as any).openai?.toolOutput) {
-      resolve((window as any).openai.toolOutput);
-      return;
-    }
-
-    let attempts = 0;
-
-    const checkForData = () => {
-      attempts++;
-
-      if ((window as any).openai?.toolOutput) {
-        resolve((window as any).openai.toolOutput);
-        return;
-      }
-
-      if (attempts >= maxAttempts) {
-        reject(new Error("Tool output not available after waiting"));
-        return;
-      }
-
-      setTimeout(checkForData, interval);
-    };
-
-    // Start polling after initial check
-    setTimeout(checkForData, interval);
-  });
-}
-
 function App() {
-  const [mountains, setMountains] = useState<Mountain[]>([]);
-  const [isLoading, setIsLoading] = useState<boolean>(true);
+  const { app, data, error, isLoading, displayMode, canFullscreen, setDisplayMode } =
+    useWidget<ToolOutput>("Mountains Map", true);
+  const mountains = useMemo(
+    () => (data?.mountains ?? []).filter(({ latitude, longitude }) => latitude != null && longitude != null),
+    [data],
+  );
   const [selectedMountain, setSelectedMountain] = useState<Mountain | null>(null);
-  const [displayMode, setDisplayMode] = useState<"inline" | "fullscreen" | "pip">("pip");
   const mapRef = useRef<L.Map | null>(null);
   const markersRef = useRef<Map<string, L.Marker>>(new Map());
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const boundsRef = useRef<L.LatLngBounds | null>(null);
   const selectedMountainRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    setIsLoading(true);
-    waitForToolOutput()
-      .then((data) => {
-        const validMountains = (data.mountains || []).filter(
-          (m) => m.latitude !== null && m.longitude !== null
-        );
-        setMountains(validMountains);
-        setIsLoading(false);
-      })
-      .catch((error) => {
-        console.warn("Tool output not available:", error);
-        setMountains([]);
-        setIsLoading(false);
-      });
-  }, []);
 
   // Initialize map and add markers (only when mountains data changes)
   useEffect(() => {
@@ -152,20 +108,23 @@ function App() {
             color: white;
             font-weight: bold;
             transition: all 0.2s ease;
-          ">${mountain.rank || ""}</div>`,
+          ">${Number.isFinite(mountain.rank) ? mountain.rank : ""}</div>`,
           iconSize: isSelected ? [30, 30] : [24, 24],
           iconAnchor: isSelected ? [15, 15] : [12, 12],
         });
 
+        const popup = document.createElement("div");
+        popup.className = "text-center";
+        const title = document.createElement("strong");
+        title.textContent = mountain.name;
+        popup.append(title, document.createElement("br"), mountain.elevation_ft || `${mountain.elevation}ft`);
+        if (mountain.mountain_range) {
+          popup.append(document.createElement("br"), `Range: ${mountain.mountain_range}`);
+        }
+
         const marker = L.marker([mountain.latitude, mountain.longitude], { icon })
           .addTo(mapRef.current!)
-          .bindPopup(
-            `<div style="text-align: center;">
-              <strong>${mountain.name}</strong><br/>
-              ${mountain.elevation_ft || `${mountain.elevation}ft`}<br/>
-              ${mountain.mountain_range ? `Range: ${mountain.mountain_range}` : ""}
-            </div>`
-          )
+          .bindPopup(popup)
           .on("click", () => {
             // Close all other popups first
             markersRef.current.forEach((m) => m.closePopup());
@@ -219,7 +178,7 @@ function App() {
           color: white;
           font-weight: bold;
           transition: all 0.2s ease;
-        ">${mountain.rank || ""}</div>`,
+        ">${Number.isFinite(mountain.rank) ? mountain.rank : ""}</div>`,
         iconSize: isSelected ? [30, 30] : [24, 24],
         iconAnchor: isSelected ? [15, 15] : [12, 12],
       });
@@ -252,13 +211,9 @@ function App() {
   const toggleDisplayMode = async () => {
     const newMode = displayMode === "fullscreen" ? "inline" : "fullscreen";
     try {
-      if (window.openai?.requestDisplayMode) {
-        await window.openai.requestDisplayMode({ mode: newMode });
-        setDisplayMode(newMode);
-        // Invalidate map size after mode change
-        setTimeout(() => {
-          mapRef.current?.invalidateSize();
-        }, 200);
+      if (app) {
+        const { mode } = await app.requestDisplayMode({ mode: newMode });
+        setDisplayMode(mode);
       }
     } catch (error) {
       console.error("Failed to change display mode:", error);
@@ -267,30 +222,14 @@ function App() {
 
   // Invalidate map size when display mode changes
   useEffect(() => {
-    if (mapRef.current) {
-      // Use a small delay to ensure DOM has updated
-      setTimeout(() => {
-        mapRef.current?.invalidateSize();
-      }, 100);
-    }
-  }, [displayMode]);
+    const container = mapContainerRef.current;
+    if (!container) return;
+    const observer = new ResizeObserver(() => mapRef.current?.invalidateSize());
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [isLoading, mountains.length]);
 
-  // Listen for display mode changes from the host
-  useEffect(() => {
-    const checkDisplayMode = () => {
-      // The host may change the display mode, so we should check periodically
-      // or listen to events if available
-      if (mapRef.current) {
-        mapRef.current.invalidateSize();
-      }
-    };
-
-    // Check on mount and periodically
-    checkDisplayMode();
-    const interval = setInterval(checkDisplayMode, 1000);
-    
-    return () => clearInterval(interval);
-  }, []);
+  if (error) return <p role="status" className="p-4 text-sm">{error}</p>;
 
   if (isLoading) {
     return (
@@ -389,7 +328,7 @@ function App() {
           {/* Control Buttons - Floating */}
           <div className="absolute top-2 right-2 sm:top-4 sm:right-4 z-[1000] flex flex-col gap-2">
             {/* Fullscreen Toggle Button */}
-            {window.openai?.requestDisplayMode && (
+            {canFullscreen && (
               <div className="bg-white rounded-full border border-black/10 shadow-sm hover:bg-gray-100 transition-colors w-8 h-8 sm:w-10 sm:h-10 flex items-center justify-center">
                 <Button
                   variant="ghost"
