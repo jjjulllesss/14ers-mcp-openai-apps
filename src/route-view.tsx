@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Button } from "@openai/apps-sdk-ui/components/Button";
 import { openRoute } from "./widget-bridge";
-import { Metric, Pager, WidgetHeader, WidgetStatus } from "./widget-ui";
+import { Metric, Pager, usePaginatedListHeight, WidgetHeader, WidgetStatus } from "./widget-ui";
 
 export interface Route {
   route_id?: number;
@@ -68,6 +68,7 @@ const PAGE_SIZE = 3;
 export function RouteView({ routes, app }: { routes: Route[]; app?: Parameters<typeof openRoute>[0] }) {
   const [page, setPage] = useState(0);
   const total = Math.ceil(routes.length / PAGE_SIZE);
+  const { listRef, minHeight } = usePaginatedListHeight(routes, total > 1);
   const index = Math.max(0, Math.min(page, total - 1));
   const start = index * PAGE_SIZE;
   const end = Math.min(start + PAGE_SIZE, routes.length);
@@ -77,11 +78,13 @@ export function RouteView({ routes, app }: { routes: Route[]; app?: Parameters<t
   return (
     <section className="widget-panel" aria-label="Climbing routes">
       <WidgetHeader title="Climbing routes" subtitle={`${routes.length} ${routes.length === 1 ? "route" : "routes"}`} />
-      <ul>
-        {routes.slice(start, end).map((route) => (
-          <RouteRow key={route.route_id ?? `${route.mountain_name}-${route.route_name}`} route={route} openLink={(url) => openRoute(app, url)} />
-        ))}
-      </ul>
+      <div style={{ minHeight }}>
+        <ul ref={listRef}>
+          {routes.slice(start, end).map((route) => (
+            <RouteRow key={route.route_id ?? `${route.mountain_name}-${route.route_name}`} route={route} openLink={(url) => openRoute(app, url)} />
+          ))}
+        </ul>
+      </div>
       <Pager index={index} total={total} onChange={setPage} label="Route page" count={`${start + 1}–${end} of ${routes.length}`} />
     </section>
   );

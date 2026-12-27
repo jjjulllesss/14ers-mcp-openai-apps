@@ -806,6 +806,11 @@ async def _get_mountain_info(arguments: Dict) -> types.CallToolResult:
 
 
 _NWS_FRESHNESS_LIMIT = timedelta(hours=6)
+_NWS_HAZARD = re.compile(
+    r"\b(?:gust\w*|snow\w*|flurr\w*|accumulat\w*|blizzard\w*|freezing|sleet|"
+    r"ice|icy|thunder\w*|lightning|hail|wind chills?|whiteouts?|visibility)\b",
+    re.IGNORECASE,
+)
 
 
 def _nws_time(raw_value: Any) -> datetime | None:
@@ -915,15 +920,21 @@ async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
             result_text += f" Updated {updated_at.isoformat()}."
         else:
             result_text += " The source update time could not be verified."
-        if time_zone:
-            result_text += f" Local time zone: {time_zone}."
-        result_text += f" Source: {source_url}"
-        for period in forecast:
-            conditions = period["short_forecast"] or "Conditions unavailable"
-            result_text += (
-                f"\n- {period['name'] or 'Forecast'} "
-                f"({period['start_time']} to {period['end_time']}): {conditions}"
-            )
+
+    widget_meta = _tool_invocation_meta(weather_widget)
+    if forecast:
+        widget_meta["weather_period_details"] = [
+            {"detailed_forecast": period["detailed_forecast"], "icon": period["icon"]}
+            for period in forecast
+        ]
+    for period in forecast:
+        detail = period.pop("detailed_forecast")
+        period.pop("icon")
+        if detail:
+            sentences = re.split(r"(?<=[.!?])\s+", detail.strip())
+            hazards = " ".join(sentence for sentence in sentences if _NWS_HAZARD.search(sentence))
+            if hazards:
+                period["hazards"] = hazards
 
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=result_text)],
@@ -939,7 +950,7 @@ async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
             "status": status,
             "forecast": forecast,
         }},
-        meta=_tool_invocation_meta(weather_widget),
+        meta=widget_meta,
         is_error=failed,
     )
 
@@ -1000,10 +1011,11 @@ _ROUTE_FIELDS = {
 _FORECAST_PERIOD = _object_schema({
     **_nullable_fields(
         "name", "start_time", "end_time", "temperatureUnit", "wind_speed", "wind_direction",
-        "short_forecast", "detailed_forecast", "icon",
+        "short_forecast",
     ),
     **_nullable_fields("temperature", "probabilityOfPrecipitation", kind="number"),
-})
+    "hazards": {"type": "string", "description": "Original NWS forecast sentences describing hazards, including gusts and snowfall."},
+}, optional=("hazards",))
 _WEATHER_FIELDS = {
     "mountain_id": {"type": "integer"},
     "mountain_name": {"type": "string"},

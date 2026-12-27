@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@openai/apps-sdk-ui/components/Button";
 import { ArrowLeft, ArrowRight } from "@openai/apps-sdk-ui/components/Icon";
 import { ShimmerText } from "@openai/apps-sdk-ui/components/ShimmerText";
@@ -23,6 +23,39 @@ export function WidgetStatus({ message, loading }: { message: string; loading?: 
       {loading ? <ShimmerText>{message}</ShimmerText> : message}
     </div>
   );
+}
+
+export function usePaginatedListHeight(items: readonly unknown[], paginated: boolean) {
+  const listRef = useRef<HTMLUListElement>(null);
+  const [minHeight, setMinHeight] = useState(0);
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!paginated || !list) {
+      setMinHeight(0);
+      return;
+    }
+
+    let width = 0;
+    let tallest = 0;
+    const measure = () => {
+      const bounds = list.getBoundingClientRect();
+      if (width !== bounds.width) {
+        width = bounds.width;
+        tallest = 0;
+      }
+      // Expanded details can grow the panel without increasing its minimum size.
+      if (!list.querySelector("details[open]")) tallest = Math.max(tallest, bounds.height);
+      setMinHeight(tallest);
+    };
+
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, [items, paginated]);
+
+  return { listRef, minHeight };
 }
 
 export function Pager({ index, total, onChange, label, count }: {

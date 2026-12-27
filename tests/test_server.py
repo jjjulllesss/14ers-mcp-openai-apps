@@ -103,6 +103,43 @@ class ServerContractTest(IsolatedAsyncioTestCase):
                 self.assertEqual(forecast["status"], expected)
                 self.assertEqual(len(forecast["forecast"]), int(expected != "unavailable"))
 
+    async def test_weather_keeps_hazards_visible_and_full_details_for_every_widget_period(self):
+        now = datetime.now(timezone.utc)
+        hazards = "Gusts as high as 45 mph. New snow accumulation of 1.5 to 2 inches possible."
+        periods = [
+            {
+                "name": f"Period {index}",
+                "startTime": (now + timedelta(hours=12 * index)).isoformat(),
+                "endTime": (now + timedelta(hours=12 * (index + 1))).isoformat(),
+                "shortForecast": "Mostly cloudy",
+                "detailedForecast": f"Mostly cloudy during period {index}. {hazards}" if index == 13 else "Clouds increase.",
+                "icon": f"https://api.weather.gov/icons/{index}",
+            }
+            for index in range(14)
+        ]
+        props = {"periods": periods, "updateTime": now.isoformat()}
+        with (
+            patch.object(server, "_execute_query", return_value=[MOUNTAIN]),
+            patch.object(server, "_fetch_nws_forecast", return_value=("https://api.weather.gov/", "America/Denver", props)),
+        ):
+            result = await server._get_mountain_weather({"mountain_id": 42})
+
+        tool = next(tool for tool in await server._list_tools() if tool.name == "get_mountain_weather")
+        validate(result.structured_content, tool.output_schema)
+        forecast = result.structured_content["weather"]["forecast"]
+        details = result.meta["weather_period_details"]
+        self.assertEqual(len(forecast), 14)
+        self.assertEqual(len(details), 14)
+        for index, (period, detail) in enumerate(zip(forecast, details, strict=True)):
+            self.assertEqual(period["name"], periods[index]["name"])
+            self.assertNotIn("detailed_forecast", period)
+            self.assertNotIn("icon", period)
+            self.assertEqual(detail["detailed_forecast"], periods[index]["detailedForecast"])
+            self.assertEqual(detail["icon"], periods[index]["icon"])
+        self.assertNotIn("hazards", forecast[0])
+        self.assertEqual(forecast[-1]["hazards"], hazards)
+        self.assertNotIn("Period 13", result.content[0].text)
+
     async def test_nws_failure_exposes_status_and_sanitizes_logs(self):
         with (
             patch.object(server, "_execute_query", return_value=[MOUNTAIN]),

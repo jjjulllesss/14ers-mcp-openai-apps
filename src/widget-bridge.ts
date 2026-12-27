@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 
 export function useWidget<T>(name: string, fullscreen = false) {
   const [app, setApp] = useState<App>();
-  const [result, setResult] = useState<{ data?: T; error?: string }>();
+  const [result, setResult] = useState<{ data?: T; meta?: Record<string, unknown>; error?: string }>();
   const [displayMode, setDisplayMode] = useState<"inline" | "fullscreen" | "pip">("inline");
   const [canFullscreen, setCanFullscreen] = useState(false);
 
@@ -34,11 +34,11 @@ export function useWidget<T>(name: string, fullscreen = false) {
     };
 
     // Register before connecting. The host can deliver the result immediately after initialization.
-    bridge.ontoolresult = ({ structuredContent, isError }) => {
+    bridge.ontoolresult = ({ structuredContent, _meta, isError }) => {
       if (!active) return;
       setResult(isError || !structuredContent
-        ? { data: structuredContent as T | undefined, error: "The app couldn't load these results." }
-        : { data: structuredContent as T });
+        ? { data: structuredContent as T | undefined, meta: _meta, error: "The app couldn't load these results." }
+        : { data: structuredContent as T, meta: _meta });
     };
     bridge.ontoolcancelled = () => {
       if (active) setResult({ error: "This request was cancelled." });
@@ -59,7 +59,7 @@ export function useWidget<T>(name: string, fullscreen = false) {
     };
   }, [name, fullscreen]);
 
-  return { app, data: result?.data, error: result?.error, isLoading: !result, displayMode, canFullscreen, setDisplayMode };
+  return { app, data: result?.data, meta: result?.meta, error: result?.error, isLoading: !result, displayMode, canFullscreen, setDisplayMode };
 }
 
 export async function openRoute(app: App | undefined, routeUrl: string) {

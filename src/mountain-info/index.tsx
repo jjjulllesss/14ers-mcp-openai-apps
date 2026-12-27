@@ -4,7 +4,7 @@ import { Button } from "@openai/apps-sdk-ui/components/Button";
 import { ArrowLeft } from "@openai/apps-sdk-ui/components/Icon";
 import { ForecastView } from "../forecast-view";
 import { RouteView, type Route } from "../route-view";
-import type { WeatherData } from "../weather-data";
+import { withForecastDetails, type WeatherData } from "../weather-data";
 import { openRoute, useWidget } from "../widget-bridge";
 import { Metric, WidgetHeader, WidgetStatus } from "../widget-ui";
 
@@ -53,7 +53,9 @@ function Summit({ mountain, routeCount, app }: { mountain: Mountain; routeCount?
         arguments: mountain.mountain_id != null ? { mountain_id: mountain.mountain_id } : { mountain_name: mountain.name },
       });
       const data = result.structuredContent as { routes?: Route[]; weather?: WeatherData } | undefined;
-      if (section === "weather" && data?.weather) setDetail({ section, weather: data.weather });
+      if (section === "weather" && data?.weather) {
+        setDetail({ section, weather: withForecastDetails(data.weather, result._meta) });
+      }
       else if (section === "routes" && !result.isError && Array.isArray(data?.routes)) setDetail({ section, routes: data.routes });
       else throw new Error("Missing tool result.");
     } catch {

@@ -1,7 +1,7 @@
 import { useWidget } from "../widget-bridge";
 import { useEffect, useMemo, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { Pager, WidgetHeader, WidgetStatus } from "../widget-ui";
+import { Pager, usePaginatedListHeight, WidgetHeader, WidgetStatus } from "../widget-ui";
 import { Button } from "@openai/apps-sdk-ui/components/Button";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
@@ -34,6 +34,8 @@ function App() {
     () => (data?.mountains ?? []).filter(({ latitude, longitude }) => latitude != null && longitude != null),
     [data],
   );
+  const pageCount = Math.ceil(mountains.length / PAGE_SIZE);
+  const { listRef, minHeight } = usePaginatedListHeight(mountains, !isLoading && !error && pageCount > 1);
   const [page, setPage] = useState<number>();
   const [modeMessage, setModeMessage] = useState<string>();
   const [selection, setSelection] = useState<string | null>();
@@ -251,7 +253,6 @@ function App() {
   }
 
   const fullscreen = displayMode === "fullscreen";
-  const pageCount = Math.ceil(mountains.length / PAGE_SIZE);
   const selectedIndex = mountains.findIndex((mountain) => mountain.name === selectedName);
   const visiblePage = Math.max(0, Math.min(page ?? Math.floor(selectedIndex / PAGE_SIZE), pageCount - 1));
   const start = visiblePage * PAGE_SIZE;
@@ -276,21 +277,23 @@ function App() {
       {modeMessage && <p className="widget-muted px-4 pb-2 text-sm" role="status">{modeMessage}</p>}
       <div className="widget-map widget-divider border-y" ref={mapContainerRef} aria-label="Interactive topographic map" role="region" />
       {selectedMountain && <p className="px-4 pt-3 text-sm" role="status">Selected peak: {selectedMountain.name}</p>}
-      <ul className="px-2 py-1">
-        {mountains.slice(start, end).map((mountain) => (
-          <li key={mountain.name}>
-            <button type="button" aria-pressed={selectedMountain?.name === mountain.name} onClick={() => {
-              selectMountain(mountain);
-              if (mountain.latitude != null && mountain.longitude != null) {
-                mapRef.current?.setView([mountain.latitude, mountain.longitude], 11, { animate: false });
-              }
-            }} className="widget-target flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-[var(--widget-subtle)] aria-pressed:bg-[var(--widget-subtle)]">
-              <span className="font-medium">{mountain.name}</span>
-              <span className="widget-muted text-right tabular-nums">{mountain.elevation_ft || `${mountain.elevation} ft`}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
+      <div style={{ minHeight }}>
+        <ul ref={listRef} className="px-2 py-1">
+          {mountains.slice(start, end).map((mountain) => (
+            <li key={mountain.name}>
+              <button type="button" aria-pressed={selectedMountain?.name === mountain.name} onClick={() => {
+                selectMountain(mountain);
+                if (mountain.latitude != null && mountain.longitude != null) {
+                  mapRef.current?.setView([mountain.latitude, mountain.longitude], 11, { animate: false });
+                }
+              }} className="widget-target flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-[var(--widget-subtle)] aria-pressed:bg-[var(--widget-subtle)]">
+                <span className="font-medium">{mountain.name}</span>
+                <span className="widget-muted text-right tabular-nums">{mountain.elevation_ft || `${mountain.elevation} ft`}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
       <Pager index={visiblePage} total={pageCount} onChange={setPage} label="Peak page" count={`${start + 1}–${end} of ${mountains.length}`} />
     </section>
   );
