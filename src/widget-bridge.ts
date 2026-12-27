@@ -17,6 +17,18 @@ export function useWidget<T>(name: string, fullscreen = false) {
     const syncDisplay = () => {
       if (!active) return;
       const context = bridge.getHostContext();
+      const root = document.documentElement;
+      if (context?.theme) root.dataset.theme = context.theme;
+      for (const [name, value] of Object.entries(context?.styles?.variables ?? {})) {
+        if (typeof value === "string" && /^--(?:color|font|border|shadow|ring)-/.test(name)) {
+          root.style.setProperty(name, value);
+        }
+      }
+      for (const [edge, inset] of Object.entries(context?.safeAreaInsets ?? {})) {
+        if (typeof inset === "number" && Number.isFinite(inset)) {
+          root.style.setProperty(`--widget-safe-${edge}`, `${Math.max(0, inset)}px`);
+        }
+      }
       setDisplayMode(context?.displayMode ?? "inline");
       setCanFullscreen(fullscreen && (context?.availableDisplayModes?.includes("fullscreen") ?? false));
     };
@@ -25,7 +37,7 @@ export function useWidget<T>(name: string, fullscreen = false) {
     bridge.ontoolresult = ({ structuredContent, isError }) => {
       if (!active) return;
       setResult(isError || !structuredContent
-        ? { error: "The app couldn't load these results." }
+        ? { data: structuredContent as T | undefined, error: "The app couldn't load these results." }
         : { data: structuredContent as T });
     };
     bridge.ontoolcancelled = () => {
@@ -52,7 +64,7 @@ export function useWidget<T>(name: string, fullscreen = false) {
 
 export async function openRoute(app: App | undefined, routeUrl: string) {
   const url = new URL(routeUrl);
-  if (url.protocol !== "https:" || url.username || url.password) return;
+  if (url.protocol !== "https:" || url.username || url.password) throw new Error("Invalid source link.");
   if (app?.getHostCapabilities()?.openLinks) {
     await app.openLink({ url: url.href });
   } else {
