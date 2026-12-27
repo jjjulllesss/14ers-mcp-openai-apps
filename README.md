@@ -210,7 +210,13 @@ widget assets, database-backed lookups, weather, or skill discovery. Start it
 from your monitoring system on the cadence you need.
 
 Mountain and route IDs come from the catalog's existing database IDs.
-Name-based queries remain available. Weather provides `checked_at` and
+Name-based queries and imports remain available. Apply
+`supabase/migrations/20261227180153_add_route_mountain_id.sql` before deploying
+the server version that queries `routes.mountain_id`. The migration retains the
+original foreign key and keeps name-based imports synchronized during the
+transition.
+
+Weather provides `checked_at` and
 `status` alongside the NWS update time and source. A forecast is `fresh`
 when it has usable periods and the NWS update is at most six hours old.
 A forecast with usable periods but an older or unverifiable source timestamp

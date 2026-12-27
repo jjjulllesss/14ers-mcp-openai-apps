@@ -10,7 +10,7 @@ import server
 
 MOUNTAIN = ("Test Peak", 1, 14000, "Sawatch", None, 39.0, -106.0, None, None, None, None, 42)
 ROUTE = ("Test Peak", "Test Ridge", "Class 1", 8.0, 3000, "Sawatch", False, None,
-         "Low", "Low", "Low", "Low", None, True, 63)
+         "Low", "Low", "Low", "Low", None, True, 63, 42)
 
 
 class ServerContractTest(IsolatedAsyncioTestCase):
@@ -19,6 +19,8 @@ class ServerContractTest(IsolatedAsyncioTestCase):
             result = await server._get_mountain_info({"mountain_id": 42, "mountain_name": "Other Peak"})
         self.assertIn("WHERE mountain_id = %s", query.call_args_list[0].args[0])
         self.assertEqual(query.call_args_list[0].args[1], [42])
+        self.assertIn("WHERE mountain_id = %s", query.call_args_list[1].args[0])
+        self.assertEqual(query.call_args_list[1].args[1], [42])
         self.assertEqual(result.structured_content["mountain"]["mountain_id"], 42)
 
     async def test_route_id_is_an_exact_filter(self):
@@ -27,6 +29,14 @@ class ServerContractTest(IsolatedAsyncioTestCase):
         self.assertIn("AND id = %s", query.call_args.args[0])
         self.assertEqual(query.call_args.args[1], [63, 10])
         self.assertEqual(result.structured_content["routes"][0]["route_id"], 63)
+
+    async def test_routes_filter_on_the_foreign_key(self):
+        with patch.object(server, "_execute_query", return_value=[ROUTE]) as query:
+            result = await server._query_mountain_routes({"mountain_id": 42, "mountain_name": "Other Peak"})
+        self.assertIn("AND mountain_id = %s", query.call_args.args[0])
+        self.assertNotIn("SELECT mountain_name FROM mountains", query.call_args.args[0])
+        self.assertEqual(query.call_args.args[1], [42, 10])
+        self.assertEqual(result.structured_content["routes"][0]["mountain_id"], 42)
 
     async def test_weather_freshness_and_expired_periods(self):
         now = datetime.now(timezone.utc)

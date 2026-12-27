@@ -159,6 +159,7 @@ async def verify_ids(client):
     assert not detail.is_error and detail.structured_content["mountain"]["mountain_id"] == mountain_id
     routes = await client.call_tool("get_mountain_routes", {"mountain_id": mountain_id, "limit": 1})
     route = routes.structured_content["routes"][0]
+    assert route["mountain_id"] == mountain_id, "Route mountain ID does not match the filter."
     found = await client.call_tool("get_mountain_routes", {"route_id": route["route_id"]})
     assert not found.is_error and found.structured_content["routes"] == [route]
 

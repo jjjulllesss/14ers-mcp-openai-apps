@@ -215,7 +215,7 @@ _MOUNTAINS_RANK_FILTERS = {
 }
 
 # Constants for routes query
-_ROUTES_SELECT_FIELDS = "mountain_name, route_name, route_difficulty, roundtrip_distance, elevation_gain, mountain_range, snow, snow_difficulty, risk_factor_exposure, risk_factor_rockfall, risk_factor_route_finding, risk_factor_commitment, route_url, standard, id"
+_ROUTES_SELECT_FIELDS = "mountain_name, route_name, route_difficulty, roundtrip_distance, elevation_gain, mountain_range, snow, snow_difficulty, risk_factor_exposure, risk_factor_rockfall, risk_factor_route_finding, risk_factor_commitment, route_url, standard, id, mountain_id"
 _ROUTES_VALID_ORDER_BY = {"roundtrip_distance", "elevation_gain", "route_difficulty", "mountain_name"}
 _ROUTES_VALID_ORDER_DIRECTION = {"ASC", "DESC"}
 _ROUTES_DIFFICULTY_ORDER = """CASE lower(route_difficulty)
@@ -427,7 +427,7 @@ def _routes_add_filter(query: str, params: List, condition: str, value: Any, use
 
 def _routes_format_row(row: Tuple) -> str:
     """Format a single route row into a readable string."""
-    mountain_name, route_name, route_difficulty, roundtrip_distance, elevation_gain, range_val, snow, snow_difficulty, risk_exposure, risk_rockfall, risk_route_finding, risk_commitment, route_url, standard, route_id = row
+    mountain_name, route_name, route_difficulty, roundtrip_distance, elevation_gain, range_val, snow, snow_difficulty, risk_exposure, risk_rockfall, risk_route_finding, risk_commitment, route_url, standard, route_id, mountain_id = row
     
     # Build fields dictionary with all available data
     fields = {
@@ -453,10 +453,11 @@ def _routes_format_row(row: Tuple) -> str:
 
 def _routes_row_to_dict(row: Tuple) -> Dict[str, Any]:
     """Convert a route row to a dictionary for structured content."""
-    mountain_name, route_name, route_difficulty, roundtrip_distance, elevation_gain, range_val, snow, snow_difficulty, risk_exposure, risk_rockfall, risk_route_finding, risk_commitment, route_url, standard, route_id = row
+    mountain_name, route_name, route_difficulty, roundtrip_distance, elevation_gain, range_val, snow, snow_difficulty, risk_exposure, risk_rockfall, risk_route_finding, risk_commitment, route_url, standard, route_id, mountain_id = row
     
     result = {
         "route_id": route_id,
+        "mountain_id": mountain_id,
         "mountain_name": mountain_name,
         "route_name": route_name,
         "route_difficulty": route_difficulty,
@@ -636,7 +637,7 @@ async def _query_mountain_routes(arguments: Dict) -> types.CallToolResult:
     
     mountain_id = arguments.get("mountain_id")
     if mountain_id is not None:
-        query += " AND mountain_name = (SELECT mountain_name FROM mountains WHERE mountain_id = %s)"
+        query += " AND mountain_id = %s"
         params.append(mountain_id)
     route_id = arguments.get("route_id")
     if route_id is not None:
@@ -759,11 +760,10 @@ async def _get_mountain_info(arguments: Dict) -> types.CallToolResult:
             )
 
         mountain_data = _mountain_info_row_to_dict(mountain_row)
-        mountain_name_for_routes = mountain_data["name"]
         
         # Query route count for this mountain
-        route_count_query = "SELECT COUNT(*) FROM routes WHERE mountain_name = %s"
-        route_count_results = await asyncio.to_thread(_execute_query, route_count_query, [mountain_name_for_routes])
+        route_count_query = "SELECT COUNT(*) FROM routes WHERE mountain_id = %s"
+        route_count_results = await asyncio.to_thread(_execute_query, route_count_query, [mountain_data["mountain_id"]])
         route_count = route_count_results[0][0] if route_count_results else 0
         
         # Build result text
@@ -984,6 +984,7 @@ _MOUNTAIN_FIELDS = {
 }
 _ROUTE_FIELDS = {
     "route_id": {"type": "integer"},
+    "mountain_id": {"type": "integer"},
     "mountain_name": {"type": "string"},
     "route_name": {"type": "string"},
     **_nullable_fields("roundtrip_distance", kind="number"),
