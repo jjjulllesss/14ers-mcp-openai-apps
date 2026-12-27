@@ -84,7 +84,7 @@ An interactive carousel widget for weather forecasts:
 
 ## Technical Architecture
 
-- **Backend**: Python FastMCP server with PostgreSQL database
+- **Backend**: MCP Python SDK 2.x server with PostgreSQL database
 - **Frontend**: React + TypeScript widgets built with Vite
 - **UI Components**: OpenAI Apps SDK UI components
 - **Styling**: Tailwind CSS with mobile-first responsive design
@@ -208,6 +208,26 @@ exact lookups, weather freshness, and the published skill. Pass
 nonzero on failure and reports the failed component, including tool transport,
 widget assets, database-backed lookups, weather, or skill discovery. Start it
 from your monitoring system on the cadence you need.
+
+### Alpic Insights
+
+The existing mountain, route and forecast tools accept an optional
+`user_intent` category when Alpic provides `ALPIC_INTENT_META_KEY`.
+`send_feedback` is available when Alpic provides `ALPIC_FEEDBACK_META_KEY`.
+It accepts a predefined issue, its source (`user` or `model`), and optionally
+the affected 14ers tool. Both features send categories through MCP response
+metadata. They require no new application credential and accept no free text
+for Insights. Session replay and payload collection are controlled separately
+in the [Alpic privacy settings](https://docs.alpic.ai/analytics/privacy.md).
+
+The published Alpic Python Insights package requires MCP SDK 1.x. This server
+uses the same Alpic response metadata contract with its MCP SDK 2.x handlers.
+Alpic documents collection for production deployments. Add `--insights` to the
+terminal check on an Insights-enabled deployment to verify both schemas
+without writing analytics events. To verify ingestion after a test interaction,
+inspect the target environment with
+[`alpic insights intent list`](https://docs.alpic.ai/cli/insights-intent-list.md)
+and [`alpic insights feedback list`](https://docs.alpic.ai/cli/insights-feedback-list.md).
 
 Mountain and route IDs come from the catalog's existing database IDs.
 Name-based queries and imports remain available. Apply
