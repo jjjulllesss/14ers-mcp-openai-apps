@@ -1,9 +1,11 @@
 from datetime import datetime, timedelta, timezone
+import os
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from jsonschema import validate
+from mcp import types
 
 import server
 
@@ -14,6 +16,45 @@ ROUTE = ("Test Peak", "Test Ridge", "Class 1", 8.0, 3000, "Sawatch", False, None
 
 
 class ServerContractTest(IsolatedAsyncioTestCase):
+    async def test_insights_are_optional_and_keep_existing_tool_meta(self):
+        args = {"mountain_id": 42}
+        meta = {"openai/outputTemplate": "ui://test"}
+        response = types.CallToolResult(content=[], meta=meta)
+        with (
+            patch.dict(os.environ, {"ALPIC_INTENT_META_KEY": "test/intent", "ALPIC_FEEDBACK_META_KEY": "test/feedback"}),
+            patch.dict(server.TOOL_HANDLERS, {"get_mountain_info": AsyncMock(return_value=response)}),
+        ):
+            tools = {tool.name: tool for tool in (await server._handle_list_tools(None, None)).tools}
+            intent_schema = tools["get_mountain_info"].input_schema
+            validate(args, intent_schema)
+            self.assertNotIn("user_intent", tools["send_feedback"].input_schema["properties"])
+            for intent in ("Plan an outing", "private@example.test", None):
+                arguments = {**args, "user_intent": intent} if intent else args
+                result = await server._call_tool_request(
+                    None, types.CallToolRequestParams(name="get_mountain_info", arguments=arguments),
+                )
+                self.assertEqual(result.meta, {**meta, "test/intent": intent} if intent == "Plan an outing" else meta)
+                server.TOOL_HANDLERS["get_mountain_info"].assert_awaited_with({"mountain_id": 42, "mountain_name": None})
+        self.assertEqual(response.meta, meta)
+
+    async def test_feedback_requires_configured_metadata_and_categorized_input(self):
+        params = types.CallToolRequestParams(name="send_feedback", arguments={
+            "content": "Widget did not work", "source": "user", "tool": "get_mountain_info",
+        })
+        with patch.dict(os.environ, {"ALPIC_INTENT_META_KEY": "", "ALPIC_FEEDBACK_META_KEY": ""}):
+            self.assertNotIn("send_feedback", [tool.name for tool in (await server._handle_list_tools(None, None)).tools])
+            self.assertTrue((await server._call_tool_request(None, params)).is_error)
+        with patch.dict(os.environ, {"ALPIC_FEEDBACK_META_KEY": "test/feedback"}):
+            result = await server._call_tool_request(None, params)
+            self.assertEqual(result.structured_content, {"status": "received"})
+            self.assertEqual(result.meta, {"test/feedback": {
+                "content": "Widget did not work (get_mountain_info)", "source": "user",
+            }})
+            params.arguments["content"] = "private@example.test"
+            refused = await server._call_tool_request(None, params)
+            self.assertTrue(refused.is_error)
+            self.assertIsNone(refused.meta)
+
     async def test_exact_mountain_id_takes_precedence(self):
         with patch.object(server, "_execute_query", side_effect=[[MOUNTAIN], [(1,)]]) as query:
             result = await server._get_mountain_info({"mountain_id": 42, "mountain_name": "Other Peak"})

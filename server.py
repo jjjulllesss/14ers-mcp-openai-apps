@@ -23,6 +23,8 @@ from contextlib import contextmanager
 import httpx
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
+import alpic_insights
+
 
 @dataclass(frozen=True)
 class MountainsWidget:
@@ -1240,6 +1242,10 @@ async def _call_tool_request(
     params: types.CallToolRequestParams,
 ) -> types.CallToolResult:
     tool_name = params.name
+    arguments = dict(params.arguments or {})
+    if tool_name == alpic_insights.FEEDBACK_TOOL and (key := alpic_insights.feedback_meta_key()):
+        return alpic_insights.receive_feedback(arguments, key)
+
     handler = TOOL_HANDLERS.get(tool_name)
     if handler is None:
         return types.CallToolResult(
@@ -1247,8 +1253,9 @@ async def _call_tool_request(
             is_error=True,
         )
 
+    intent = arguments.pop(alpic_insights.INTENT_FIELD, None)
     try:
-        arguments = TOOL_INPUT_MODELS[tool_name].model_validate(params.arguments or {}).model_dump()
+        arguments = TOOL_INPUT_MODELS[tool_name].model_validate(arguments).model_dump()
     except ValidationError:
         return types.CallToolResult(
             content=[types.TextContent(type="text", text="The arguments did not match the tool input schema.")],
@@ -1263,6 +1270,9 @@ async def _call_tool_request(
             "tool=%s duration_ms=%.0f outcome=%s",
             tool_name, (monotonic() - started) * 1000, "error" if result.is_error else "success",
         )
+        intent_key = alpic_insights.intent_meta_key()
+        if intent_key and intent in alpic_insights.INTENT_CATEGORIES.get(tool_name, ()):
+            result = result.model_copy(update={"meta": {**(result.meta or {}), intent_key: intent}})
         return result
     except Exception as exc:
         LOGGER.warning(
@@ -1278,7 +1288,15 @@ async def _call_tool_request(
 async def _handle_list_tools(
     _context: ServerRequestContext, _params: types.PaginatedRequestParams | None,
 ) -> types.ListToolsResult:
-    return types.ListToolsResult(tools=await _list_tools(), ttl_ms=300_000, cache_scope="public")
+    tools = await _list_tools()
+    if alpic_insights.intent_meta_key():
+        tools = [
+            alpic_insights.with_intent_schema(tool) if tool.name in alpic_insights.INTENT_CATEGORIES else tool
+            for tool in tools
+        ]
+    if alpic_insights.feedback_meta_key():
+        tools.append(alpic_insights.feedback_tool())
+    return types.ListToolsResult(tools=tools, ttl_ms=300_000, cache_scope="public")
 
 
 async def _list_resources(

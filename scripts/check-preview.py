@@ -51,7 +51,7 @@ class CheckReport:
 
 
 async def check(endpoint, require_alpic_assets, check_weather, protocol, alpic_openai_client, check_skills,
-                check_ids, report):
+                check_ids, check_insights, report):
     client_info = (
         Implementation(name="openai-mcp-14ers-preview-check", version="1.0")
         if alpic_openai_client else None
@@ -70,7 +70,17 @@ async def check(endpoint, require_alpic_assets, check_weather, protocol, alpic_o
                 "get_mountain_routes": ({"mountain_name": "Mount Elbert"}, "routes"),
                 "get_mountain_weather": ({"mountain_name": "Mount Elbert"}, "weather"),
             }
+            feedback = tools.pop("send_feedback", None)
             assert tools.keys() == cases.keys(), "Unexpected MCP tools."
+            if check_insights:
+                report.component = "insights"
+                assert feedback and feedback.annotations.read_only_hint is False, "Feedback tool not advertised."
+                assert "user_intent" not in feedback.input_schema["properties"], "Feedback requests an intent."
+                for tool in tools.values():
+                    schema = tool.input_schema
+                    assert schema["properties"]["user_intent"]["enum"], "Missing intent categories."
+                    assert "user_intent" not in schema.get("required", []), "Intent must be optional."
+                report.passed("Alpic Insights tool schemas: verified.")
             for name, tool in tools.items():
                 report.component = f"assets:{name}"
                 assert tool.output_schema, f"{name} has no output schema."
@@ -176,13 +186,14 @@ if __name__ == "__main__":
     )
     parser.add_argument("--skills", action="store_true", help="Check discovery and verified reading of the MCP skill")
     parser.add_argument("--ids", action="store_true", help="Check exact mountain and route lookups")
+    parser.add_argument("--insights", action="store_true", help="Require Insights schemas without submitting events")
     parser.add_argument("--json", action="store_true", help="Emit a JSON health report for monitoring")
     args = parser.parse_args()
     report = CheckReport(args.json)
     try:
         asyncio.run(check(
             args.endpoint, args.alpic_assets, args.weather, args.protocol,
-            args.alpic_openai_client, args.skills, args.ids, report,
+            args.alpic_openai_client, args.skills, args.ids, args.insights, report,
         ))
     except Exception:
         report.finish(False)
