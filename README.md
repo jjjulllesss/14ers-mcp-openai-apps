@@ -222,9 +222,10 @@ in the [Alpic privacy settings](https://docs.alpic.ai/analytics/privacy.md).
 
 The published Alpic Python Insights package requires MCP SDK 1.x. This server
 uses the same Alpic response metadata contract with its MCP SDK 2.x handlers.
-Add `--insights` to the preview check to verify both schemas without writing
-analytics events. To verify ingestion after a test interaction, inspect the
-target environment with
+Alpic documents collection for production deployments. Add `--insights` to the
+terminal check on an Insights-enabled deployment to verify both schemas
+without writing analytics events. To verify ingestion after a test interaction,
+inspect the target environment with
 [`alpic insights intent list`](https://docs.alpic.ai/cli/insights-intent-list.md)
 and [`alpic insights feedback list`](https://docs.alpic.ai/cli/insights-feedback-list.md).
 
