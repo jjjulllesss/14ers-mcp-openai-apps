@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from time import monotonic
@@ -19,7 +21,7 @@ import os
 import psycopg2
 from contextlib import contextmanager
 import httpx
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 
 @dataclass(frozen=True)
@@ -186,13 +188,22 @@ def _get_db_connection():
 
 def _execute_query(query: str, params: Optional[List[Any]] = None) -> List[Tuple]:
     """Execute a SQL query and return the results. Handles connection management."""
-    with _get_db_connection() as connection, connection.cursor() as cursor:
-        cursor.execute(query, params or [])
-        return cursor.fetchall()
+    started = monotonic()
+    try:
+        with _get_db_connection() as connection, connection.cursor() as cursor:
+            cursor.execute("SET LOCAL statement_timeout = '5s'")
+            cursor.execute(query, params or [])
+            return cursor.fetchall()
+    except Exception as exc:
+        LOGGER.warning(
+            "dependency=postgres status=error duration_ms=%.0f error_type=%s",
+            (monotonic() - started) * 1000, type(exc).__name__,
+        )
+        raise
 
 
 # Constants for mountains query
-_MOUNTAINS_SELECT_FIELDS = "mountain_name, rank, elevation, mountain_range, county, latitude, longitude, nearby_towns, image_filename, mountain_url, mountain_description"
+_MOUNTAINS_SELECT_FIELDS = "mountain_name, rank, elevation, mountain_range, county, latitude, longitude, nearby_towns, image_filename, mountain_url, mountain_description, mountain_id"
 _MOUNTAINS_IMAGE_BASE_URL = "https://kxvaohpqmhdtptwnaoyb.supabase.co/storage/v1/object/public/mountains/"
 _MOUNTAINS_VALID_ORDER_BY = {"elevation", "rank"}
 _MOUNTAINS_VALID_ORDER_DIRECTION = {"ASC", "DESC"}
@@ -204,7 +215,7 @@ _MOUNTAINS_RANK_FILTERS = {
 }
 
 # Constants for routes query
-_ROUTES_SELECT_FIELDS = "mountain_name, route_name, route_difficulty, roundtrip_distance, elevation_gain, mountain_range, snow, snow_difficulty, risk_factor_exposure, risk_factor_rockfall, risk_factor_route_finding, risk_factor_commitment, route_url, standard"
+_ROUTES_SELECT_FIELDS = "mountain_name, route_name, route_difficulty, roundtrip_distance, elevation_gain, mountain_range, snow, snow_difficulty, risk_factor_exposure, risk_factor_rockfall, risk_factor_route_finding, risk_factor_commitment, route_url, standard, id, mountain_id"
 _ROUTES_VALID_ORDER_BY = {"roundtrip_distance", "elevation_gain", "route_difficulty", "mountain_name"}
 _ROUTES_VALID_ORDER_DIRECTION = {"ASC", "DESC"}
 _ROUTES_DIFFICULTY_ORDER = """CASE lower(route_difficulty)
@@ -261,6 +272,8 @@ class MountainsInput(BaseModel):
 
 class RoutesInput(BaseModel):
     """Schema for get_mountain_routes tool."""
+    mountain_id: int | None = Field(default=None, gt=0, le=2147483647, strict=True)
+    route_id: int | None = Field(default=None, gt=0, le=2147483647, strict=True)
     limit: Optional[int] = Field(default=10, ge=1, le=1000)
     mountain_name: Optional[str] = None
     route_name: Optional[str] = None
@@ -293,14 +306,15 @@ class RoutesInput(BaseModel):
         return v_upper
 
 
-class MountainInfoInput(BaseModel):
-    """Schema for get_mountain_info tool."""
-    mountain_name: str = Field(..., description="The name of the mountain to look up")
+class MountainLookupInput(BaseModel):
+    mountain_name: str | None = None
+    mountain_id: int | None = Field(default=None, gt=0, le=2147483647, strict=True)
 
-
-class WeatherInput(BaseModel):
-    """Schema for get_mountain_weather tool."""
-    mountain_name: str = Field(..., description="The name of the mountain to get weather for")
+    @model_validator(mode="after")
+    def require_mountain(self):
+        if self.mountain_id is None and not (self.mountain_name or "").strip():
+            raise ValueError("Provide mountain_id or mountain_name.")
+        return self
 
 
 # Use the canonical database name to resolve exact matches before partial ones.
@@ -311,8 +325,12 @@ def _normalize_mountain_name(value: str) -> str:
     return re.sub(r"^m(?:ount|t\.?) +", "mt. ", value.strip(), flags=re.IGNORECASE).lower()
 
 
-def _find_mountain(name: str) -> Tuple[Optional[Tuple], Optional[str]]:
-    normalized = _normalize_mountain_name(name)
+async def _find_mountain(name: str | None, mountain_id: int | None) -> Tuple[Optional[Tuple], Optional[str]]:
+    if mountain_id is not None:
+        query = f"SELECT {_MOUNTAINS_SELECT_FIELDS} FROM mountains WHERE mountain_id = %s"
+        rows = await asyncio.to_thread(_execute_query, query, [mountain_id])
+        return (rows[0], None) if rows else (None, "No mountain found for that ID.")
+    normalized = _normalize_mountain_name(name or "")
     if not normalized:
         return None, "Enter a mountain name."
     query = (
@@ -320,7 +338,7 @@ def _find_mountain(name: str) -> Tuple[Optional[Tuple], Optional[str]]:
         f"WHERE strpos({_MOUNTAIN_LOOKUP_NAME}, %s) > 0 "
         f"ORDER BY ({_MOUNTAIN_LOOKUP_NAME} = %s) DESC, mountain_name LIMIT 4"
     )
-    rows = _execute_query(query, [normalized, normalized])
+    rows = await asyncio.to_thread(_execute_query, query, [normalized, normalized])
     if not rows:
         return None, f"No mountain found matching '{name}'."
     exact = [row for row in rows if _normalize_mountain_name(row[0]) == normalized]
@@ -349,7 +367,7 @@ def _mountains_add_filter(query: str, params: List, condition: str, value: Any, 
 
 def _mountains_format_row(row: Tuple) -> str:
     """Format a single mountain row into a readable string."""
-    mountain_name, rank, elevation, mountain_range_val, county_val, latitude, longitude, nearby_towns_val, image_filename, mountain_url, mountain_description = row
+    mountain_name, rank, elevation, mountain_range_val, county_val, latitude, longitude, nearby_towns_val, image_filename, mountain_url, mountain_description, mountain_id = row
     
     # Build fields dictionary with all available data
     fields = {
@@ -369,7 +387,7 @@ def _mountains_format_row(row: Tuple) -> str:
 
 def _mountains_row_to_dict(row: Tuple) -> Dict[str, Any]:
     """Convert a mountain row to a dictionary for structured content."""
-    mountain_name, rank, elevation, mountain_range_val, county_val, latitude, longitude, nearby_towns_val, image_filename, mountain_url, mountain_description = row
+    mountain_name, rank, elevation, mountain_range_val, county_val, latitude, longitude, nearby_towns_val, image_filename, mountain_url, mountain_description, mountain_id = row
     
     # Construct image URL if filename exists
     image_url = None
@@ -377,14 +395,15 @@ def _mountains_row_to_dict(row: Tuple) -> Dict[str, Any]:
         image_url = f"{_MOUNTAINS_IMAGE_BASE_URL}{image_filename}"
     
     return {
+        "mountain_id": mountain_id,
         "name": mountain_name,
         "rank": rank,
         "elevation": elevation,
         "elevation_ft": f"{elevation}ft",
         "mountain_range": mountain_range_val,
         "county": county_val,
-        "latitude": float(latitude) if latitude else None,
-        "longitude": float(longitude) if longitude else None,
+        "latitude": float(latitude) if latitude is not None else None,
+        "longitude": float(longitude) if longitude is not None else None,
         "nearby_towns": nearby_towns_val,
         "image_url": image_url,
         "mountain_url": mountain_url,
@@ -392,28 +411,8 @@ def _mountains_row_to_dict(row: Tuple) -> Dict[str, Any]:
 
 
 def _mountain_info_row_to_dict(row: Tuple) -> Dict[str, Any]:
-    """Convert a mountain row to a dictionary for mountain_info tool, including description."""
-    mountain_name, rank, elevation, mountain_range_val, county_val, latitude, longitude, nearby_towns_val, image_filename, mountain_url, mountain_description = row
-    
-    # Construct image URL if filename exists
-    image_url = None
-    if image_filename:
-        image_url = f"{_MOUNTAINS_IMAGE_BASE_URL}{image_filename}"
-    
-    return {
-        "name": mountain_name,
-        "rank": rank,
-        "elevation": elevation,
-        "elevation_ft": f"{elevation}ft",
-        "mountain_range": mountain_range_val,
-        "county": county_val,
-        "latitude": float(latitude) if latitude else None,
-        "longitude": float(longitude) if longitude else None,
-        "nearby_towns": nearby_towns_val,
-        "image_url": image_url,
-        "mountain_url": mountain_url,
-        "description": mountain_description,
-    }
+    """Include the description only in the detailed lookup."""
+    return {**_mountains_row_to_dict(row), "description": row[-2]}
 
 
 def _routes_add_filter(query: str, params: List, condition: str, value: Any, use_like: bool = False) -> Tuple[str, List]:
@@ -428,7 +427,7 @@ def _routes_add_filter(query: str, params: List, condition: str, value: Any, use
 
 def _routes_format_row(row: Tuple) -> str:
     """Format a single route row into a readable string."""
-    mountain_name, route_name, route_difficulty, roundtrip_distance, elevation_gain, range_val, snow, snow_difficulty, risk_exposure, risk_rockfall, risk_route_finding, risk_commitment, route_url, standard = row
+    mountain_name, route_name, route_difficulty, roundtrip_distance, elevation_gain, range_val, snow, snow_difficulty, risk_exposure, risk_rockfall, risk_route_finding, risk_commitment, route_url, standard, route_id, mountain_id = row
     
     # Build fields dictionary with all available data
     fields = {
@@ -454,9 +453,11 @@ def _routes_format_row(row: Tuple) -> str:
 
 def _routes_row_to_dict(row: Tuple) -> Dict[str, Any]:
     """Convert a route row to a dictionary for structured content."""
-    mountain_name, route_name, route_difficulty, roundtrip_distance, elevation_gain, range_val, snow, snow_difficulty, risk_exposure, risk_rockfall, risk_route_finding, risk_commitment, route_url, standard = row
+    mountain_name, route_name, route_difficulty, roundtrip_distance, elevation_gain, range_val, snow, snow_difficulty, risk_exposure, risk_rockfall, risk_route_finding, risk_commitment, route_url, standard, route_id, mountain_id = row
     
     result = {
+        "route_id": route_id,
+        "mountain_id": mountain_id,
         "mountain_name": mountain_name,
         "route_name": route_name,
         "route_difficulty": route_difficulty,
@@ -584,7 +585,7 @@ async def _query_mountains(arguments: Dict) -> types.CallToolResult:
 
     # Execute query
     try:
-        results = _execute_query(query, params)
+        results = await asyncio.to_thread(_execute_query, query, params)
         
         if not results:
             result_text = (
@@ -634,10 +635,19 @@ async def _query_mountain_routes(arguments: Dict) -> types.CallToolResult:
     query = f"SELECT {_ROUTES_SELECT_FIELDS} FROM routes WHERE 1=1"
     params = []
     
+    mountain_id = arguments.get("mountain_id")
+    if mountain_id is not None:
+        query += " AND mountain_id = %s"
+        params.append(mountain_id)
+    route_id = arguments.get("route_id")
+    if route_id is not None:
+        query += " AND id = %s"
+        params.append(route_id)
+
     # Add filters using helper function
     # Note: use_like=True means ILIKE (case-insensitive partial matching) is used, which handles typing issues
     filter_specs = [
-        (_MOUNTAIN_LOOKUP_NAME, _normalize_mountain_name(arguments.get("mountain_name") or ""), True),
+        (_MOUNTAIN_LOOKUP_NAME, _normalize_mountain_name(arguments.get("mountain_name") or "") if mountain_id is None else None, True),
         ("route_name", arguments.get("route_name"), True),
         ("mountain_range", arguments.get("mountain_range"), False),  # Uses exact matching for enum values
     ]
@@ -702,7 +712,7 @@ async def _query_mountain_routes(arguments: Dict) -> types.CallToolResult:
 
     # Execute query
     try:
-        results = _execute_query(query, params)
+        results = await asyncio.to_thread(_execute_query, query, params)
         
         if not results:
             result_text = "No routes found matching the criteria."
@@ -739,11 +749,10 @@ async def _query_mountain_routes(arguments: Dict) -> types.CallToolResult:
 async def _get_mountain_info(arguments: Dict) -> types.CallToolResult:
     """Get detailed information about a specific mountain including route count."""
     
-    # Arguments already validated by Pydantic (mountain_name is required)
     mountain_name = arguments.get("mountain_name")
     
     try:
-        mountain_row, message = _find_mountain(mountain_name)
+        mountain_row, message = await _find_mountain(mountain_name, arguments.get("mountain_id"))
         if mountain_row is None:
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text=message)],
@@ -751,11 +760,10 @@ async def _get_mountain_info(arguments: Dict) -> types.CallToolResult:
             )
 
         mountain_data = _mountain_info_row_to_dict(mountain_row)
-        mountain_name_for_routes = mountain_data["name"]
         
         # Query route count for this mountain
-        route_count_query = "SELECT COUNT(*) FROM routes WHERE mountain_name = %s"
-        route_count_results = _execute_query(route_count_query, [mountain_name_for_routes])
+        route_count_query = "SELECT COUNT(*) FROM routes WHERE mountain_id = %s"
+        route_count_results = await asyncio.to_thread(_execute_query, route_count_query, [mountain_data["mountain_id"]])
         route_count = route_count_results[0][0] if route_count_results else 0
         
         # Build result text
@@ -795,238 +803,143 @@ async def _get_mountain_info(arguments: Dict) -> types.CallToolResult:
         )
 
 
-async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
-    """Get weather information from the National Weather Service API using a mountain name."""
-    
-    # Arguments already validated by Pydantic (mountain_name is required)
-    mountain_name = arguments.get("mountain_name")
-    
+_NWS_FRESHNESS_LIMIT = timedelta(hours=6)
+
+
+def _nws_time(raw_value: Any) -> datetime | None:
+    if not isinstance(raw_value, str):
+        return None
     try:
-        mountain_row, message = _find_mountain(mountain_name)
-        if mountain_row is None:
-            return types.CallToolResult(
-                content=[types.TextContent(type="text", text=message)],
-                is_error=True,
-            )
+        value = datetime.fromisoformat(raw_value)
+        return value if value.utcoffset() is not None else None
+    except ValueError:
+        return None
 
-        mountain_data = _mountains_row_to_dict(mountain_row)
-        
-        # Get coordinates
-        lat = mountain_data.get("latitude")
-        lon = mountain_data.get("longitude")
-        actual_mountain_name = mountain_data.get("name")
-        
-        if lat is None or lon is None:
-            print(f"Weather request failed: Mountain '{actual_mountain_name}' does not have GPS coordinates")
-            return types.CallToolResult(
-                content=[types.TextContent(type="text", text=f"Error: Mountain '{actual_mountain_name}' does not have GPS coordinates in the database.")],
-                is_error=True,
-            )
-        
-        # Validate coordinates
-        try:
-            lat = float(lat)
-            lon = float(lon)
-        except (ValueError, TypeError) as e:
-            LOGGER.warning("Weather request failed: Invalid coordinate format for mountain '{actual_mountain_name}' (%s)", type(e).__name__)
-            return types.CallToolResult(
-                content=[types.TextContent(type="text", text=f"Error: Invalid coordinates for mountain '{actual_mountain_name}'.")],
-                is_error=True,
-            )
-        
-        if not (-90 <= lat <= 90) or not (-180 <= lon <= 180):
-            print(f"Weather request failed: Coordinates out of valid range for mountain '{actual_mountain_name}': ({lat}, {lon})")
-            return types.CallToolResult(
-                content=[types.TextContent(type="text", text=f"Error: Invalid coordinates for mountain '{actual_mountain_name}'.")],
-                is_error=True,
-            )
-        
-        # Round coordinates to 4 decimal places to match NWS API requirements
-        # NWS API requires exactly 4 decimal places to avoid 302 redirects
-        lat_rounded = round(lat, 4)
-        lon_rounded = round(lon, 4)
-        
-        # First, get the grid endpoint
-        points_url = f"https://api.weather.gov/points/{lat_rounded},{lon_rounded}"
-        forecast_data = None
-        
-        print(f"Weather request started for mountain: {actual_mountain_name} at coordinates ({lat}, {lon}) -> rounded to ({lat_rounded}, {lon_rounded})")
-        
-        try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=3.0)) as client:
-                print(f"Making NWS points API request: {points_url}")
-                try:
-                    points_response = await client.get(points_url, headers=NWS_HEADERS)
-                    points_response.raise_for_status()
-                    print(f"NWS points API request successful: HTTP {points_response.status_code}")
-                    try:
-                        points_data = points_response.json()
-                    except (ValueError, KeyError) as e:
-                        LOGGER.warning("Error parsing NWS points API JSON response (%s)", type(e).__name__)
-                        return types.CallToolResult(
-                            content=[types.TextContent(type="text", text="Error: Invalid JSON response from NWS API.")],
-                            is_error=True,
-                        )
-                except httpx.HTTPStatusError as e:
-                    print(f"NWS points API request failed: HTTP {e.response.status_code}")
-                    if e.response.status_code == 404:
-                        return types.CallToolResult(
-                            content=[types.TextContent(type="text", text=f"Error: No weather data available for {actual_mountain_name} at coordinates ({lat_rounded}, {lon_rounded}). The location may be outside the NWS coverage area.")],
-                            is_error=True,
-                        )
-                    return types.CallToolResult(
-                        content=[types.TextContent(type="text", text=f"Error: Failed to get weather grid point: HTTP {e.response.status_code}")],
-                        is_error=True,
-                    )
-                except httpx.RequestError as e:
-                    LOGGER.warning("Network error connecting to NWS points API (%s)", type(e).__name__)
-                    return types.CallToolResult(
-                        content=[types.TextContent(type="text", text="Error: Network error connecting to NWS API.")],
-                        is_error=True,
-                    )
-                except Exception as e:
-                    LOGGER.warning("Unexpected error getting weather grid point (%s)", type(e).__name__)
-                    return types.CallToolResult(
-                        content=[types.TextContent(type="text", text="Error: Unexpected error getting weather grid point.")],
-                        is_error=True,
-                    )
-                
-                # Get the forecast URL from the points data
-                try:
-                    forecast_url = httpx.URL(points_data["properties"]["forecast"])
-                    if (
-                        forecast_url.scheme != "https"
-                        or forecast_url.host != "api.weather.gov"
-                        or forecast_url.port not in (None, 443)
-                        or forecast_url.userinfo
-                    ):
-                        raise ValueError("Unexpected NWS forecast origin")
-                except (KeyError, TypeError, ValueError, httpx.InvalidURL):
-                    LOGGER.warning("NWS points response had no trusted forecast URL")
-                    return types.CallToolResult(
-                        content=[types.TextContent(type="text", text="The NWS response did not contain a usable forecast URL.")],
-                        is_error=True,
-                    )
-                
-                # Get the forecast data
-                try:
-                    forecast_response = await client.get(forecast_url, headers=NWS_HEADERS)
-                    forecast_response.raise_for_status()
-                    print(f"NWS forecast API request successful: HTTP {forecast_response.status_code}")
-                    try:
-                        forecast_data = forecast_response.json()
-                        print(f"Weather data retrieved successfully for {actual_mountain_name}")
-                    except (ValueError, KeyError) as e:
-                        LOGGER.warning("Error parsing NWS forecast API JSON response (%s)", type(e).__name__)
-                        return types.CallToolResult(
-                            content=[types.TextContent(type="text", text="Error: Invalid JSON response from forecast API.")],
-                            is_error=True,
-                        )
-                except httpx.HTTPStatusError as e:
-                    print(f"NWS forecast API request failed: HTTP {e.response.status_code}")
-                    return types.CallToolResult(
-                        content=[types.TextContent(type="text", text=f"Error: Failed to get weather forecast: HTTP {e.response.status_code}")],
-                        is_error=True,
-                    )
-                except httpx.RequestError as e:
-                    LOGGER.warning("Network error connecting to NWS forecast API (%s)", type(e).__name__)
-                    return types.CallToolResult(
-                        content=[types.TextContent(type="text", text="Error: Network error getting forecast.")],
-                        is_error=True,
-                    )
-                except Exception as e:
-                    LOGGER.warning("Unexpected error getting forecast (%s)", type(e).__name__)
-                    return types.CallToolResult(
-                        content=[types.TextContent(type="text", text="Error: Unexpected error getting forecast.")],
-                        is_error=True,
-                    )
-        except Exception as e:
-            # Catch any errors during client initialization or cleanup
-            LOGGER.warning("Error during HTTP client initialization or cleanup (%s)", type(e).__name__)
-            return types.CallToolResult(
-                content=[types.TextContent(type="text", text="Error: Failed to initialize HTTP client or during cleanup.")],
-                is_error=True,
-            )
-        
-        # Ensure forecast_data was successfully retrieved
-        if forecast_data is None:
-            print(f"Weather request failed: Forecast data not available for {actual_mountain_name}")
-            return types.CallToolResult(
-                content=[types.TextContent(type="text", text="Error: Forecast data not available.")],
-                is_error=True,
-            )
-        
-        properties = forecast_data["properties"]
-        periods = properties["periods"]
-        if not isinstance(periods, list):
-            raise ValueError("Invalid NWS forecast periods")
 
-        def period_value(value):
-            return value.get("value") if isinstance(value, dict) else value
+async def _fetch_nws_forecast(lat: float, lon: float):
+    points_url = f"https://api.weather.gov/points/{lat:.4f},{lon:.4f}"
+    async with httpx.AsyncClient(timeout=httpx.Timeout(8.0, connect=3.0)) as client:
+        points = await client.get(points_url, headers=NWS_HEADERS)
+        points.raise_for_status()
+        point = points.json()["properties"]
+        forecast_url = httpx.URL(point["forecast"])
+        if (
+            forecast_url.scheme != "https"
+            or forecast_url.host != "api.weather.gov"
+            or forecast_url.port not in (None, 443)
+            or forecast_url.userinfo
+        ):
+            raise ValueError("Unexpected NWS forecast origin")
+        response = await client.get(forecast_url, headers=NWS_HEADERS)
+        response.raise_for_status()
+        return str(forecast_url), point.get("timeZone"), response.json()["properties"]
 
-        forecast = []
-        for period in periods[:FORECAST_PERIODS]:
-            raw_temperature = period.get("temperature")
-            unit = period.get("temperatureUnit")
-            if isinstance(raw_temperature, dict):
-                unit = {"wmoUnit:degF": "F", "wmoUnit:degC": "C"}.get(
-                    raw_temperature.get("unitCode"), unit
-                )
-            forecast.append({
-                "name": period.get("name"),
-                "start_time": period.get("startTime"),
-                "end_time": period.get("endTime"),
-                "temperature": period_value(raw_temperature),
-                "temperatureUnit": unit,
-                "wind_speed": period.get("windSpeed"),
-                "wind_direction": period.get("windDirection"),
-                "short_forecast": period.get("shortForecast"),
-                "detailed_forecast": period.get("detailedForecast"),
-                "probabilityOfPrecipitation": period_value(period.get("probabilityOfPrecipitation")),
-                "icon": period.get("icon"),
-            })
 
-        weather_data = {
-            "mountain_name": actual_mountain_name,
-            "location": {"latitude": lat, "longitude": lon},
-            "source": "National Weather Service",
-            "source_url": str(forecast_url),
-            "updated_at": properties.get("updateTime") or properties.get("updated"),
-            "time_zone": points_data["properties"].get("timeZone"),
-            "forecast": forecast,
-        }
-        result_text = f"NWS forecast for {actual_mountain_name}."
-        if forecast:
-            result_text += f" Forecast periods shown: {len(forecast)}."
-            if weather_data["updated_at"]:
-                result_text += f" Updated {weather_data['updated_at']}."
-            if weather_data["time_zone"]:
-                result_text += f" Local time zone: {weather_data['time_zone']}."
-            result_text += f" Source: {weather_data['source_url']}"
-            for period in forecast:
-                headline = period["name"] or "Forecast"
-                interval = " to ".join(filter(None, (period["start_time"], period["end_time"])))
-                conditions = period["short_forecast"] or "Conditions unavailable"
-                result_text += f"\n- {headline}{f' ({interval})' if interval else ''}: {conditions}"
-        else:
-            result_text += " No forecast periods available."
-        structured_content = {"weather": weather_data}
+def _forecast_periods(periods, checked_at):
+    def measurement(value):
+        return value.get("value") if isinstance(value, dict) else value
 
-        meta = _tool_invocation_meta(weather_widget)
-        
+    forecast = []
+    for period in periods:
+        start = _nws_time(period.get("startTime"))
+        end = _nws_time(period.get("endTime"))
+        if start is None or end is None or end <= max(start, checked_at):
+            continue
+        temperature = period.get("temperature")
+        unit = period.get("temperatureUnit")
+        if isinstance(temperature, dict):
+            unit = {"wmoUnit:degF": "F", "wmoUnit:degC": "C"}.get(temperature.get("unitCode"), unit)
+        forecast.append({
+            "name": period.get("name"),
+            "start_time": period["startTime"],
+            "end_time": period["endTime"],
+            "temperature": measurement(temperature),
+            "temperatureUnit": unit,
+            "wind_speed": period.get("windSpeed"),
+            "wind_direction": period.get("windDirection"),
+            "short_forecast": period.get("shortForecast"),
+            "detailed_forecast": period.get("detailedForecast"),
+            "probabilityOfPrecipitation": measurement(period.get("probabilityOfPrecipitation")),
+            "icon": period.get("icon"),
+        })
+        if len(forecast) == FORECAST_PERIODS:
+            break
+    return forecast
+
+
+async def _get_mountain_weather(arguments: Dict) -> types.CallToolResult:
+    """Return NWS forecast periods and their freshness for one mountain."""
+    mountain_row, message = await _find_mountain(
+        arguments.get("mountain_name"), arguments.get("mountain_id")
+    )
+    if mountain_row is None:
+        return types.CallToolResult(content=[types.TextContent(type="text", text=message)], is_error=True)
+
+    mountain = _mountains_row_to_dict(mountain_row)
+    lat, lon = mountain["latitude"], mountain["longitude"]
+    if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180):
         return types.CallToolResult(
-            content=[types.TextContent(type="text", text=result_text)],
-            structured_content=structured_content,
-            meta=meta,
-        )
-        
-    except Exception as exc:
-        error_msg = "Failed to get weather."
-        LOGGER.warning("%s (%s)", error_msg, type(exc).__name__)
-        return types.CallToolResult(
-            content=[types.TextContent(type="text", text=error_msg)],
+            content=[types.TextContent(type="text", text="The mountain does not have usable coordinates.")],
             is_error=True,
         )
+
+    name = mountain["name"]
+    source_url, time_zone, updated_at = None, None, None
+    forecast = []
+    started = monotonic()
+    try:
+        async with asyncio.timeout(12):
+            source_url, time_zone, properties = await _fetch_nws_forecast(lat, lon)
+        checked_at = datetime.now(timezone.utc)
+        forecast = _forecast_periods(properties["periods"], checked_at)
+        updated_at = _nws_time(properties.get("updateTime")) or _nws_time(properties.get("updated"))
+    except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        checked_at = datetime.now(timezone.utc)
+        LOGGER.warning(
+            "dependency=nws status=error duration_ms=%.0f error_type=%s",
+            (monotonic() - started) * 1000, type(exc).__name__,
+        )
+        result_text = f"NWS forecast unavailable for {name}. Try again later."
+        failed = True
+    else:
+        result_text = f"NWS forecast unavailable for {name}. The source returned no usable forecast periods."
+        failed = False
+
+    status = "unavailable"
+    if forecast:
+        status = "fresh" if updated_at and timedelta(0) <= checked_at - updated_at <= _NWS_FRESHNESS_LIMIT else "stale"
+        result_text = f"NWS forecast for {name}. Freshness: {status}."
+        if updated_at:
+            result_text += f" Updated {updated_at.isoformat()}."
+        else:
+            result_text += " The source update time could not be verified."
+        if time_zone:
+            result_text += f" Local time zone: {time_zone}."
+        result_text += f" Source: {source_url}"
+        for period in forecast:
+            conditions = period["short_forecast"] or "Conditions unavailable"
+            result_text += (
+                f"\n- {period['name'] or 'Forecast'} "
+                f"({period['start_time']} to {period['end_time']}): {conditions}"
+            )
+
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=result_text)],
+        structured_content={"weather": {
+            "mountain_id": mountain["mountain_id"],
+            "mountain_name": name,
+            "location": {"latitude": lat, "longitude": lon},
+            "source": "National Weather Service",
+            "source_url": source_url,
+            "updated_at": updated_at.isoformat() if updated_at else None,
+            "time_zone": time_zone,
+            "checked_at": checked_at.isoformat(),
+            "status": status,
+            "forecast": forecast,
+        }},
+        meta=_tool_invocation_meta(weather_widget),
+        is_error=failed,
+    )
 
 
 # Tool registry - maps tool names to their execution handlers and input models
@@ -1041,8 +954,8 @@ TOOL_HANDLERS: Dict[str, Callable[[Dict], Awaitable[types.CallToolResult]]] = {
 TOOL_INPUT_MODELS: Dict[str, type[BaseModel]] = {
     "get_mountains": MountainsInput,
     "get_mountain_routes": RoutesInput,
-    "get_mountain_info": MountainInfoInput,
-    "get_mountain_weather": WeatherInput,
+    "get_mountain_info": MountainLookupInput,
+    "get_mountain_weather": MountainLookupInput,
 }
 
 
@@ -1062,6 +975,7 @@ def _nullable_fields(*names, kind="string"):
 
 
 _MOUNTAIN_FIELDS = {
+    "mountain_id": {"type": "integer"},
     "name": {"type": "string"},
     "elevation_ft": {"type": "string"},
     **_nullable_fields("rank", "elevation", kind="integer"),
@@ -1069,6 +983,8 @@ _MOUNTAIN_FIELDS = {
     **_nullable_fields("mountain_range", "county", "nearby_towns", "image_url", "mountain_url"),
 }
 _ROUTE_FIELDS = {
+    "route_id": {"type": "integer"},
+    "mountain_id": {"type": "integer"},
     "mountain_name": {"type": "string"},
     "route_name": {"type": "string"},
     **_nullable_fields("roundtrip_distance", kind="number"),
@@ -1087,11 +1003,13 @@ _FORECAST_PERIOD = _object_schema({
     **_nullable_fields("temperature", "probabilityOfPrecipitation", kind="number"),
 })
 _WEATHER_FIELDS = {
+    "mountain_id": {"type": "integer"},
     "mountain_name": {"type": "string"},
     "location": _object_schema({"latitude": {"type": "number"}, "longitude": {"type": "number"}}),
     "source": {"type": "string"},
-    "source_url": {"type": "string"},
-    **_nullable_fields("updated_at", "time_zone"),
+    "status": {"type": "string", "enum": ["fresh", "stale", "unavailable"]},
+    "checked_at": {"type": "string", "format": "date-time"},
+    **_nullable_fields("source_url", "updated_at", "time_zone"),
     "forecast": {"type": "array", "items": _FORECAST_PERIOD},
 }
 
@@ -1178,6 +1096,14 @@ async def _list_tools() -> List[types.Tool]:
                         "minimum": 1,
                         "maximum": 1000,
                     },
+                    "mountain_id": {
+                        "type": "integer", "minimum": 1, "maximum": 2147483647,
+                        "description": "Exact mountain ID returned by mountain tools. Takes precedence over mountain_name.",
+                    },
+                    "route_id": {
+                        "type": "integer", "minimum": 1, "maximum": 2147483647,
+                        "description": "Exact route ID returned by this tool.",
+                    },
                     "mountain_name": {
                         "type": "string",
                         "description": "Mountain name filter. Case-insensitive partial matching. Accepts Mt. Elbert, Mount Elbert, or Elbert. Examples: 'Elbert' matches 'Mt. Elbert', 'Longs' matches 'Longs Peak'.",
@@ -1258,12 +1184,16 @@ async def _list_tools() -> List[types.Tool]:
             input_schema={
                 "type": "object",
                 "properties": {
+                    "mountain_id": {
+                        "type": "integer", "minimum": 1, "maximum": 2147483647,
+                        "description": "Exact mountain ID returned by mountain tools. Takes precedence over mountain_name.",
+                    },
                     "mountain_name": {
                         "type": "string",
                         "description": "Mountain name to look up. Case-insensitive partial matching supported. Accepts Mt. Elbert, Mount Elbert, or Elbert. Examples: 'Elbert' matches 'Mt. Elbert', 'Longs' matches 'Longs Peak'.",
                     },
                 },
-                "required": ["mountain_name"],
+                "anyOf": [{"required": ["mountain_id"]}, {"required": ["mountain_name"]}],
                 "additionalProperties": False,
             },
             meta=_tool_meta(mountain_info_widget),
@@ -1277,17 +1207,21 @@ async def _list_tools() -> List[types.Tool]:
         types.Tool(
             name="get_mountain_weather",
             title="Get Weather",
-            description="Get weather forecast for a specific Colorado 14er mountain. Returns National Weather Service forecast periods (not observations), including start/end times, local time zone, temperature, wind, and precipitation probability. Results are displayed in an interactive carousel widget. The forecast includes multiple periods (typically day/night cycles).",
+            description="Get weather forecast for a specific Colorado 14er mountain. Returns National Weather Service forecast periods (not observations), including freshness, start/end times, local time zone, temperature, wind, and precipitation probability. Results are displayed in an interactive carousel widget. The forecast includes multiple periods (typically day/night cycles).",
             output_schema=_object_schema({"weather": _object_schema(_WEATHER_FIELDS)}),
             input_schema={
                 "type": "object",
                 "properties": {
+                    "mountain_id": {
+                        "type": "integer", "minimum": 1, "maximum": 2147483647,
+                        "description": "Exact mountain ID returned by mountain tools. Takes precedence over mountain_name.",
+                    },
                     "mountain_name": {
                         "type": "string",
                         "description": "The name of the mountain to get weather for. Case-insensitive partial matching is supported. Accepts Mt. Elbert, Mount Elbert, or Elbert. Examples: 'Elbert' will match 'Mt. Elbert', 'Longs' will match 'Longs Peak'.",
                     },
                 },
-                "required": ["mountain_name"],
+                "anyOf": [{"required": ["mountain_id"]}, {"required": ["mountain_name"]}],
                 "additionalProperties": False,
             },
             meta=_tool_meta(weather_widget),
