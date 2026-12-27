@@ -1,13 +1,13 @@
 import { useWidget } from "../widget-bridge";
 import { useEffect, useMemo, useState, useRef } from "react";
 import { createRoot } from "react-dom/client";
-import { ShimmerText } from "@openai/apps-sdk-ui/components/ShimmerText";
+import { Pager, WidgetHeader, WidgetStatus } from "../widget-ui";
 import { Button } from "@openai/apps-sdk-ui/components/Button";
-import { ArrowRotateCcw } from "@openai/apps-sdk-ui/components/Icon";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 
 interface Mountain {
+  mountain_id?: number;
   name: string;
   rank: number | null;
   elevation: number;
@@ -25,6 +25,8 @@ interface ToolOutput {
   mountains: Mountain[];
 }
 
+const PAGE_SIZE = 3;
+
 function App() {
   const { app, data, error, isLoading, displayMode, canFullscreen, setDisplayMode } =
     useWidget<ToolOutput>("Mountains Map", true);
@@ -32,6 +34,8 @@ function App() {
     () => (data?.mountains ?? []).filter(({ latitude, longitude }) => latitude != null && longitude != null),
     [data],
   );
+  const [page, setPage] = useState<number>();
+  const [modeMessage, setModeMessage] = useState<string>();
   const [selection, setSelection] = useState<string | null>();
   const bridgeRef = useRef(app);
   useEffect(() => { bridgeRef.current = app; }, [app]);
@@ -41,13 +45,14 @@ function App() {
 
   function selectMountain(mountain: Mountain | null) {
     setSelection(mountain?.name ?? null);
+    setPage(undefined);
     const app = bridgeRef.current;
     const capabilities = app?.getHostCapabilities();
     if (app && capabilities?.updateModelContext?.text) {
       void app.updateModelContext({
         content: mountain ? [{
           type: "text",
-          text: `Selected summit in 14ers: ${mountain.name}. Use this exact mountain name for follow-up lookups.`,
+          text: `Selected summit in 14ers: ${mountain.name}. ${mountain.mountain_id == null ? "Use this exact name for follow-up lookups." : `Mountain ID: ${mountain.mountain_id}.`}`,
         }] : [],
       }).catch(() => undefined);
     }
@@ -60,11 +65,10 @@ function App() {
   const markersRef = useRef<Map<string, L.Marker>>(new Map());
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const boundsRef = useRef<L.LatLngBounds | null>(null);
-  const selectedMountainRef = useRef<HTMLButtonElement | null>(null);
 
-  // Initialize map and add markers (only when mountains data changes)
+  // Build Leaflet layers whenever the result changes.
   useEffect(() => {
-    if (isLoading || mountains.length === 0 || !mapContainerRef.current) return;
+    if (isLoading || error || mountains.length === 0 || !mapContainerRef.current) return;
 
     // Calculate bounds for all mountains first
     const bounds = L.latLngBounds([]);
@@ -81,6 +85,7 @@ function App() {
     if (!mapRef.current) {
       mapRef.current = L.map(mapContainerRef.current, {
         zoomControl: true,
+        scrollWheelZoom: false,
       });
 
       const USGS_USTopo = L.tileLayer('https://basemap.nationalmap.gov/arcgis/rest/services/USGSTopo/MapServer/tile/{z}/{y}/{x}', {
@@ -100,10 +105,6 @@ function App() {
         mapRef.current.setView([39.0, -105.5], 7);
       }
 
-      // Invalidate size to ensure map renders properly
-      setTimeout(() => {
-        mapRef.current?.invalidateSize();
-      }, 100);
     }
 
     // Clear existing markers
@@ -145,7 +146,7 @@ function App() {
           popup.append(document.createElement("br"), `Range: ${mountain.mountain_range}`);
         }
 
-        const marker = L.marker([mountain.latitude, mountain.longitude], { icon })
+        const marker = L.marker([mountain.latitude, mountain.longitude], { icon, alt: mountain.name, title: mountain.name })
           .addTo(mapRef.current!)
           .bindPopup(popup)
           .on("click", () => {
@@ -172,8 +173,9 @@ function App() {
         mapRef.current.remove();
         mapRef.current = null;
       }
+      markersRef.current.clear();
     };
-  }, [mountains, isLoading]);
+  }, [mountains, isLoading, error]);
 
   // Update marker icons when selectedMountain changes (without re-initializing map)
   useEffect(() => {
@@ -216,30 +218,20 @@ function App() {
       }
     });
     
-    // Close all popups when selection changes
-    markersRef.current.forEach((marker) => {
-      marker.closePopup();
-    });
-    
-    // Scroll selected mountain into view in the list
-    if (selectedMountain && selectedMountainRef.current) {
-      selectedMountainRef.current.scrollIntoView({
-        behavior: 'smooth',
-        block: 'nearest',
-      });
-    }
   }, [selectedMountain, mountains]);
 
   // Handle display mode changes - toggle between fullscreen and inline
   const toggleDisplayMode = async () => {
     const newMode = displayMode === "fullscreen" ? "inline" : "fullscreen";
+    setModeMessage(undefined);
     try {
       if (app) {
         const { mode } = await app.requestDisplayMode({ mode: newMode });
         setDisplayMode(mode);
+        if (mode !== newMode) setModeMessage("This host kept the current map size.");
       }
-    } catch (error) {
-      console.error("Failed to change display mode:", error);
+    } catch {
+      setModeMessage("This host couldn't change the map size.");
     }
   };
 
@@ -250,231 +242,57 @@ function App() {
     const observer = new ResizeObserver(() => mapRef.current?.invalidateSize());
     observer.observe(container);
     return () => observer.disconnect();
-  }, [isLoading, mountains.length]);
+  }, [isLoading, error, mountains]);
 
-  if (error) return <p role="status" className="p-4 text-sm">{error}</p>;
-
-  if (isLoading) {
-    return (
-      <div 
-        className="antialiased w-full text-black border border-black/10 rounded-2xl sm:rounded-3xl overflow-hidden bg-white flex flex-col"
-        style={displayMode === "fullscreen" ? { height: "100vh" } : undefined}
-      >
-        {/* Header */}
-        <div className="flex flex-row items-center gap-4 px-4 py-3 border-b border-black/5 flex-shrink-0">
-          <div className="w-12 h-12 aspect-square rounded-xl bg-gradient-to-br from-orange-500 to-red-600 flex items-center justify-center overflow-hidden">
-            <img 
-              src="https://kxvaohpqmhdtptwnaoyb.supabase.co/storage/v1/object/public/icons/14ersicon.png" 
-              alt="14ers Icon" 
-              className="w-full h-full object-cover"
-            />
-          </div>
-          <div>
-            <div className="text-base sm:text-lg font-medium">Colorado 14ers Map</div>
-            <div className="text-sm text-black/60">
-              <ShimmerText>Loading...</ShimmerText>
-            </div>
-          </div>
-        </div>
-
-        {/* Loading content area - matches map/results panel height */}
-        <div 
-          className="flex items-center justify-center"
-          style={displayMode === "fullscreen" ? { flex: 1 } : { height: "500px" }}
-        >
-          <div className="text-center">
-            <ShimmerText>Searching for mountains information...</ShimmerText>
-          </div>
-        </div>
-      </div>
-    );
+  if (error) return <WidgetStatus message={error} />;
+  if (isLoading) return <WidgetStatus message="Loading peaks…" loading />;
+  if (!mountains.length) {
+    return <WidgetStatus message={data?.mountains.length ? "No coordinates are available for these peaks." : "No peaks match this search."} />;
   }
 
-  if (mountains.length === 0) {
-    return (
-      <div 
-        className="antialiased w-full text-black border border-black/10 rounded-2xl sm:rounded-3xl overflow-hidden bg-white flex flex-col"
-        style={displayMode === "fullscreen" ? { height: "100vh" } : undefined}
-      >
-        {/* Header */}
-        <div className="flex flex-row items-center gap-4 px-4 py-3 border-b border-black/5 flex-shrink-0">
-          <div className="w-12 h-12 aspect-square rounded-xl bg-gradient-to-br from-orange-500 to-red-600 flex items-center justify-center overflow-hidden">
-            <img 
-              src="https://kxvaohpqmhdtptwnaoyb.supabase.co/storage/v1/object/public/icons/14ersicon.png" 
-              alt="14ers Icon" 
-              className="w-full h-full object-cover"
-            />
-          </div>
-          <div>
-            <div className="text-base sm:text-lg font-medium">Colorado 14ers Map</div>
-            <div className="text-sm text-black/60">No mountains</div>
-          </div>
-        </div>
-
-        {/* Content area - matches map/results panel height */}
-        <div 
-          className="flex items-center justify-center"
-          style={displayMode === "fullscreen" ? { flex: 1 } : { height: "500px" }}
-        >
-          <div className="text-center text-black/60">No mountains found with location data.</div>
-        </div>
-      </div>
-    );
-  }
+  const fullscreen = displayMode === "fullscreen";
+  const pageCount = Math.ceil(mountains.length / PAGE_SIZE);
+  const selectedIndex = mountains.findIndex((mountain) => mountain.name === selectedName);
+  const visiblePage = Math.max(0, Math.min(page ?? Math.floor(selectedIndex / PAGE_SIZE), pageCount - 1));
+  const start = visiblePage * PAGE_SIZE;
+  const end = Math.min(start + PAGE_SIZE, mountains.length);
+  const peakCount = `${mountains.length} ${mountains.length === 1 ? "peak" : "peaks"}`;
 
   return (
-    <div 
-      className="antialiased w-full text-black border border-black/10 rounded-2xl sm:rounded-3xl overflow-hidden bg-white flex flex-col"
-      style={displayMode === "fullscreen" ? { height: "100vh" } : undefined}
-    >
-      {/* Header */}
-      <div className="flex flex-row items-center gap-2 sm:gap-4 px-2 sm:px-4 py-2 sm:py-3 border-b border-black/5 flex-shrink-0">
-        <div className="w-8 h-8 sm:w-12 sm:h-12 aspect-square rounded-xl bg-gradient-to-br from-orange-500 to-red-600 flex items-center justify-center overflow-hidden flex-shrink-0">
-          <img 
-            src="https://kxvaohpqmhdtptwnaoyb.supabase.co/storage/v1/object/public/icons/14ersicon.png" 
-            alt="14ers Icon" 
-            className="w-full h-full object-cover"
-          />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="text-sm sm:text-base md:text-lg font-medium truncate">Colorado 14ers Map</div>
-          <div className="text-xs sm:text-sm text-black/60 truncate">
-            {mountains.length} {mountains.length === 1 ? "mountain" : "mountains"}
-          </div>
-        </div>
-      </div>
-
-      {/* Map and Results Panel */}
-      <div className="flex flex-col sm:flex-row min-h-0" style={displayMode === "fullscreen" ? { flex: 1 } : { height: "500px" }}>
-        {/* Map */}
-        <div className="flex-1 h-full w-full relative min-h-0" ref={mapContainerRef} style={{ minHeight: displayMode === "fullscreen" ? "0" : "300px" }}>
-          {/* Control Buttons - Floating */}
-          <div className="absolute top-2 right-2 sm:top-4 sm:right-4 z-[1000] flex flex-col gap-2">
-            {/* Fullscreen Toggle Button */}
-            {canFullscreen && (
-              <div className="bg-white rounded-full border border-black/10 shadow-sm hover:bg-gray-100 transition-colors w-8 h-8 sm:w-10 sm:h-10 flex items-center justify-center">
-                <Button
-                  variant="ghost"
-                  color="secondary"
-                  className="!bg-transparent !text-black hover:!bg-transparent !p-0 !rounded-full !w-full !h-full flex items-center justify-center"
-                  onClick={toggleDisplayMode}
-                  title={displayMode === "fullscreen" ? "Exit Fullscreen" : "Switch to Fullscreen"}
-                >
-                  {displayMode === "fullscreen" ? (
-                    // Exit fullscreen icon (compress icon)
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 9V4.5M9 9H4.5M9 9L3.75 3.75M9 15v4.5M9 15H4.5M9 15l-5.25 5.25M15 9h4.5M15 9V4.5M15 9l5.25-5.25M15 15h4.5M15 15v4.5m0-4.5l5.25 5.25" />
-                    </svg>
-                  ) : (
-                    // Enter fullscreen icon (expand icon)
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 8V4m0 0h4M4 4l5 5m11-1V4m0 0h-4m4 0l-5 5M4 16v4m0 0h4m-4 0l5-5m11 5l-5-5m5 5v-4m0 4h-4" />
-                    </svg>
-                  )}
-                </Button>
-              </div>
-            )}
-            {/* Reset Zoom Button */}
-            <div className="bg-white rounded-full border border-black/10 shadow-sm hover:bg-gray-100 transition-colors w-8 h-8 sm:w-10 sm:h-10 flex items-center justify-center">
-              <Button
-                variant="ghost"
-                color="secondary"
-                className="!bg-transparent !text-black hover:!bg-transparent !p-0 !rounded-full !w-full !h-full flex items-center justify-center"
-                onClick={() => {
-                  selectMountain(null);
-                  if (boundsRef.current && mapRef.current) {
-                    mapRef.current.fitBounds(boundsRef.current, {
-                      padding: [20, 20],
-                      animate: true,
-                      duration: 0.5,
-                    });
-                  }
-                }}
-                title="Reset View"
-              >
-                <ArrowRotateCcw />
-              </Button>
-            </div>
-          </div>
-        </div>
-
-        {/* Results Panel */}
-        <div className="w-full sm:w-80 border-t sm:border-t-0 sm:border-l border-black/5 bg-white overflow-y-auto max-h-[200px] sm:max-h-none">
-          <div className="p-2 sm:p-4 space-y-2">
-            {mountains.map((mountain) => (
-              <button
-                type="button"
-                aria-pressed={selectedMountain?.name === mountain.name}
-                key={mountain.name}
-                ref={selectedMountain?.name === mountain.name ? selectedMountainRef : null}
-                onClick={() => {
-                  // First click: just show the marker, no zoom
-                  // Second click (if already selected): zoom with lower zoom level
-                  if (selectedMountain?.name === mountain.name) {
-                    // Second click - zoom but less than before
-                    if (mountain.latitude && mountain.longitude) {
-                      mapRef.current?.setView(
-                        [mountain.latitude, mountain.longitude],
-                        11,
-                        { animate: true, duration: 0.5 }
-                      );
-                    }
-                  } else {
-                    // First click - close all popups and select new mountain
-                    markersRef.current.forEach((marker) => marker.closePopup());
-                    
-                    // Check if the new mountain is visible in current viewport
-                    if (mapRef.current && mountain.latitude && mountain.longitude) {
-                      const bounds = mapRef.current.getBounds();
-                      const isVisible = bounds.contains([mountain.latitude, mountain.longitude]);
-                      
-                      // If not visible, reset zoom to show all mountains
-                      if (!isVisible && boundsRef.current && boundsRef.current.isValid()) {
-                        mapRef.current.fitBounds(boundsRef.current, {
-                          padding: [20, 20],
-                          animate: true,
-                          duration: 0.5,
-                        });
-                      }
-                    }
-                    
-                    selectMountain(mountain);
-                  }
-                }}
-                className={`block w-full text-left p-2 sm:p-3 rounded-lg cursor-pointer transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-orange-500 ${
-                  selectedMountain?.name === mountain.name
-                    ? "bg-orange-50 border-2 border-orange-500"
-                    : "hover:bg-black/5 border-2 border-transparent"
-                }`}
-              >
-                <span className="flex items-center gap-2 sm:gap-3">
-                  {mountain.image_url ? (
-                    <img
-                      src={mountain.image_url}
-                      alt=""
-                      className="h-10 w-10 sm:h-12 sm:w-12 rounded-lg object-cover ring ring-black/5 flex-shrink-0"
-                    />
-                  ) : (
-                    <span className="h-10 w-10 sm:h-12 sm:w-12 rounded-lg bg-gradient-to-br from-orange-500 to-red-600 flex items-center justify-center flex-shrink-0">
-                      <span className="text-white text-xs sm:text-sm">⛰️</span>
-                    </span>
-                  )}
-                  <span className="flex-1 min-w-0">
-                    <span className="block font-medium text-xs sm:text-sm truncate">{mountain.name}</span>
-                    <span className="flex items-center gap-1.5 sm:gap-2 text-[10px] sm:text-xs text-black/70 mt-0.5 sm:mt-1">
-                      <span>⬆ {mountain.elevation_ft || `${mountain.elevation}ft`}</span>
-                      {mountain.rank !== null && mountain.rank !== undefined && (
-                        <span>• Rank #{mountain.rank}</span>
-                      )}
-                    </span>
-                  </span>
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
-    </div>
+    <section className={`widget-panel ${fullscreen ? "widget-fullscreen" : ""}`} aria-label="Colorado 14ers map">
+      <WidgetHeader title="Colorado 14ers" subtitle={`${peakCount} on the map`} actions={
+        <>
+          <Button className="widget-target" color="secondary" variant="ghost" onClick={() => {
+            selectMountain(null);
+            if (boundsRef.current?.isValid()) mapRef.current?.fitBounds(boundsRef.current, { padding: [20, 20], animate: false });
+          }}>Reset map</Button>
+          {(canFullscreen || fullscreen) && (
+            <Button className="widget-target" color="secondary" variant="outline" onClick={toggleDisplayMode}>
+              {fullscreen ? "Exit fullscreen" : "Expand map"}
+            </Button>
+          )}
+        </>
+      } />
+      {modeMessage && <p className="widget-muted px-4 pb-2 text-sm" role="status">{modeMessage}</p>}
+      <div className="widget-map widget-divider border-y" ref={mapContainerRef} aria-label="Interactive topographic map" role="region" />
+      {selectedMountain && <p className="px-4 pt-3 text-sm" role="status">Selected peak: {selectedMountain.name}</p>}
+      <ul className="px-2 py-1">
+        {mountains.slice(start, end).map((mountain) => (
+          <li key={mountain.name}>
+            <button type="button" aria-pressed={selectedMountain?.name === mountain.name} onClick={() => {
+              selectMountain(mountain);
+              if (mountain.latitude != null && mountain.longitude != null) {
+                mapRef.current?.setView([mountain.latitude, mountain.longitude], 11, { animate: false });
+              }
+            }} className="widget-target flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-sm hover:bg-[var(--widget-subtle)] aria-pressed:bg-[var(--widget-subtle)]">
+              <span className="font-medium">{mountain.name}</span>
+              <span className="widget-muted text-right tabular-nums">{mountain.elevation_ft || `${mountain.elevation} ft`}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      <Pager index={visiblePage} total={pageCount} onChange={setPage} label="Peak page" count={`${start + 1}–${end} of ${mountains.length}`} />
+    </section>
   );
 }
 

@@ -21,6 +21,7 @@ export interface WeatherData {
   current_conditions?: WeatherPeriod;
   source?: string;
   updated_at?: string;
+  status?: "fresh" | "stale" | "unavailable";
   time_zone?: string;
   forecast: WeatherPeriod[];
 }
@@ -35,10 +36,10 @@ export function formatForecastTime(value?: string, timeZone?: string) {
   if (!value) return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
-  if (!timeZone) return value;
+
   try {
     return new Intl.DateTimeFormat("en-US", {
-      timeZone, weekday: "short", hour: "numeric", minute: "2-digit", timeZoneName: "short",
+      timeZone: timeZone ?? "UTC", weekday: "short", hour: "numeric", minute: "2-digit", timeZoneName: "short",
     }).format(date);
   } catch {
     return value;
