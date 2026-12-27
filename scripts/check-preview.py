@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import base64
 import hashlib
+import json
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -27,7 +28,30 @@ class WidgetAssets(HTMLParser):
             self.entries[attrs["href"]] = attrs.get("integrity")
 
 
-async def check(endpoint, require_alpic_assets, check_weather, protocol, alpic_openai_client, check_skills):
+class CheckReport:
+    def __init__(self, as_json):
+        self.as_json = as_json
+        self.component = "mcp"
+        self.completed = []
+
+    def passed(self, message):
+        self.completed.append(message)
+        if not self.as_json:
+            print(message)
+
+    def finish(self, success):
+        if self.as_json:
+            print(json.dumps({
+                "status": "ok" if success else "failed",
+                "failed_component": None if success else self.component,
+                "completed": self.completed,
+            }))
+        elif not success:
+            print(f"Check failed in {self.component}.")
+
+
+async def check(endpoint, require_alpic_assets, check_weather, protocol, alpic_openai_client, check_skills,
+                check_ids, report):
     client_info = (
         Implementation(name="openai-mcp-14ers-preview-check", version="1.0")
         if alpic_openai_client else None
@@ -48,6 +72,7 @@ async def check(endpoint, require_alpic_assets, check_weather, protocol, alpic_o
             }
             assert tools.keys() == cases.keys(), "Unexpected MCP tools."
             for name, tool in tools.items():
+                report.component = f"assets:{name}"
                 assert tool.output_schema, f"{name} has no output schema."
                 widget = (await mcp.read_resource(tool.meta["ui"]["resourceUri"])).contents[0]
                 assert widget.mime_type == "text/html;profile=mcp-app", name
@@ -74,6 +99,7 @@ async def check(endpoint, require_alpic_assets, check_weather, protocol, alpic_o
                     digest = base64.b64encode(hashlib.sha256(asset.content).digest()).decode()
                     assert integrity == f"sha256-{digest}", f"{name} asset integrity"
                 if name != "get_mountain_weather" or check_weather:
+                    report.component = "nws" if name == "get_mountain_weather" else f"postgres:{name}"
                     args, key = cases[name]
                     result = await mcp.call_tool(name, args)
                     assert not result.is_error and result.structured_content, f"{name} failed."
@@ -82,7 +108,10 @@ async def check(endpoint, require_alpic_assets, check_weather, protocol, alpic_o
                     if name == "get_mountain_weather":
                         assert value["forecast"] and value["forecast"][0]["start_time"], name
                         assert value["source"] == "National Weather Service", name
-                print(f"{name}: verified")
+                        if check_ids:
+                            assert value["status"] in ("fresh", "stale") and value["checked_at"], name
+                report.passed(f"{name}: verified")
+            report.component = "postgres:route_filters"
             shortlist = await mcp.call_tool("get_mountain_routes", {
                 "mountain_range": "Sawatch",
                 "max_distance": 10,
@@ -96,11 +125,17 @@ async def check(endpoint, require_alpic_assets, check_weather, protocol, alpic_o
             assert miles == sorted(miles, reverse=True), "Route shortlist ordering"
             empty = await mcp.call_tool("get_mountains", {"name_search": "14ers-fixture-no-summit"})
             assert not empty.is_error and empty.structured_content == {"mountains": []}, "Empty search"
-            print("Route filtering, route ordering, and empty search: verified.")
+            report.passed("Route filtering, route ordering, and empty search: verified.")
+            if check_ids:
+                report.component = "postgres:stable_ids"
+                await verify_ids(mcp)
+                report.passed("Mountain and route lookups by ID: verified.")
             if check_skills:
+                report.component = "skills"
                 assert mcp.protocol_version == "2026-07-28", "Skills check requires modern MCP."
                 await verify_skill(mcp)
-            print(f"MCP {mcp.protocol_version} verified.")
+                report.passed("Skills discovery, manifest integrity, and SKILL.md: verified.")
+            report.passed(f"MCP {mcp.protocol_version} verified.")
 
 
 async def verify_skill(client):
@@ -113,7 +148,19 @@ async def verify_skill(client):
     resource = await skills.read_file(skill, "SKILL.md")
     packaged_skill = Path(__file__).resolve().parents[1] / "skills" / "plan-a-14er" / "SKILL.md"
     assert resource.text == packaged_skill.read_text(encoding="utf-8"), "The published skill differs from the plugin."
-    print("Skills discovery, manifest integrity, and SKILL.md: verified.")
+
+
+
+async def verify_ids(client):
+    search = await client.call_tool("get_mountains", {"name_search": "Elbert", "limit": 1})
+    mountain = search.structured_content["mountains"][0]
+    mountain_id = mountain["mountain_id"]
+    detail = await client.call_tool("get_mountain_info", {"mountain_id": mountain_id})
+    assert not detail.is_error and detail.structured_content["mountain"]["mountain_id"] == mountain_id
+    routes = await client.call_tool("get_mountain_routes", {"mountain_id": mountain_id, "limit": 1})
+    route = routes.structured_content["routes"][0]
+    found = await client.call_tool("get_mountain_routes", {"route_id": route["route_id"]})
+    assert not found.is_error and found.structured_content["routes"] == [route]
 
 
 if __name__ == "__main__":
@@ -127,5 +174,16 @@ if __name__ == "__main__":
         help="Exercise Alpic's documented openai-mcp-prefixed client path",
     )
     parser.add_argument("--skills", action="store_true", help="Check discovery and verified reading of the MCP skill")
+    parser.add_argument("--ids", action="store_true", help="Check exact mountain and route lookups")
+    parser.add_argument("--json", action="store_true", help="Emit a JSON health report for monitoring")
     args = parser.parse_args()
-    asyncio.run(check(args.endpoint, args.alpic_assets, args.weather, args.protocol, args.alpic_openai_client, args.skills))
+    report = CheckReport(args.json)
+    try:
+        asyncio.run(check(
+            args.endpoint, args.alpic_assets, args.weather, args.protocol,
+            args.alpic_openai_client, args.skills, args.ids, report,
+        ))
+    except Exception:
+        report.finish(False)
+        raise SystemExit(1) from None
+    report.finish(True)

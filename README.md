@@ -199,3 +199,20 @@ uv run --frozen python scripts/check-preview.py \
 The OpenAI client prefix exercises Alpic's modern gateway path. Whether the
 skill loads automatically depends on the client. The plugin ZIP carries the
 workflow for hosts that install skills from the package.
+
+### Monitor server responses
+
+Run the terminal check with `--ids --weather --skills --json` to validate
+exact lookups, weather freshness, and the published skill. Pass
+`--alpic-openai-client` for Alpic's modern gateway path. The probe exits
+nonzero on failure and reports the failed component, including tool transport,
+widget assets, database-backed lookups, weather, or skill discovery. Start it
+from your monitoring system on the cadence you need.
+
+Mountain and route IDs come from the catalog's existing database IDs.
+Name-based queries remain available. Weather provides `checked_at` and
+`status` alongside the NWS update time and source. A forecast is `fresh`
+when it has usable periods and the NWS update is at most six hours old.
+A forecast with usable periods but an older or unverifiable source timestamp
+is `stale`. A failed request or a response without usable periods is
+`unavailable`. Expired periods are omitted.

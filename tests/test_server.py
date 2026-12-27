@@ -1,0 +1,65 @@
+from datetime import datetime, timedelta, timezone
+from unittest import IsolatedAsyncioTestCase
+from unittest.mock import patch
+
+import httpx
+from jsonschema import validate
+
+import server
+
+
+MOUNTAIN = ("Test Peak", 1, 14000, "Sawatch", None, 39.0, -106.0, None, None, None, None, 42)
+ROUTE = ("Test Peak", "Test Ridge", "Class 1", 8.0, 3000, "Sawatch", False, None,
+         "Low", "Low", "Low", "Low", None, True, 63)
+
+
+class ServerContractTest(IsolatedAsyncioTestCase):
+    async def test_exact_mountain_id_takes_precedence(self):
+        with patch.object(server, "_execute_query", side_effect=[[MOUNTAIN], [(1,)]]) as query:
+            result = await server._get_mountain_info({"mountain_id": 42, "mountain_name": "Other Peak"})
+        self.assertIn("WHERE mountain_id = %s", query.call_args_list[0].args[0])
+        self.assertEqual(query.call_args_list[0].args[1], [42])
+        self.assertEqual(result.structured_content["mountain"]["mountain_id"], 42)
+
+    async def test_route_id_is_an_exact_filter(self):
+        with patch.object(server, "_execute_query", return_value=[ROUTE]) as query:
+            result = await server._query_mountain_routes({"route_id": 63})
+        self.assertIn("AND id = %s", query.call_args.args[0])
+        self.assertEqual(query.call_args.args[1], [63, 10])
+        self.assertEqual(result.structured_content["routes"][0]["route_id"], 63)
+
+    async def test_weather_freshness_and_expired_periods(self):
+        now = datetime.now(timezone.utc)
+        valid = {"startTime": now.isoformat(), "endTime": (now + timedelta(hours=1)).isoformat()}
+        expired = {"startTime": (now - timedelta(hours=2)).isoformat(),
+                   "endTime": (now - timedelta(hours=1)).isoformat()}
+        weather_tool = next(tool for tool in await server._list_tools() if tool.name == "get_mountain_weather")
+        for update_time, periods, expected in (
+            (now - timedelta(hours=1), [expired, valid], "fresh"),
+            (now - timedelta(hours=8), [valid], "stale"),
+            (None, [valid], "stale"),
+            (now - timedelta(hours=8), [expired], "unavailable"),
+        ):
+            with self.subTest(expected=expected, update_time=update_time):
+                props = {"periods": periods, "updateTime": update_time.isoformat() if update_time else None}
+                with (
+                    patch.object(server, "_execute_query", return_value=[MOUNTAIN]),
+                    patch.object(server, "_fetch_nws_forecast", return_value=("https://api.weather.gov/", "America/Denver", props)),
+                ):
+                    result = await server._get_mountain_weather({"mountain_id": 42})
+                validate(result.structured_content, weather_tool.output_schema)
+                forecast = result.structured_content["weather"]
+                self.assertEqual(forecast["status"], expected)
+                self.assertEqual(len(forecast["forecast"]), int(expected != "unavailable"))
+
+    async def test_nws_failure_exposes_status_and_sanitizes_logs(self):
+        with (
+            patch.object(server, "_execute_query", return_value=[MOUNTAIN]),
+            patch.object(server, "_fetch_nws_forecast", side_effect=httpx.ConnectError("private diagnostic")),
+            self.assertLogs(server.LOGGER, level="WARNING") as logs,
+        ):
+            result = await server._get_mountain_weather({"mountain_id": 42})
+        self.assertTrue(result.is_error)
+        self.assertEqual(result.structured_content["weather"]["status"], "unavailable")
+        self.assertIn("dependency=nws", logs.output[0])
+        self.assertNotIn("private diagnostic", logs.output[0])
