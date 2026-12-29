@@ -5,7 +5,7 @@ import { ArrowLeft } from "@openai/apps-sdk-ui/components/Icon";
 import { ForecastView } from "../forecast-view";
 import { RouteView, type Route } from "../route-view";
 import { withForecastDetails, type WeatherData } from "../weather-data";
-import { openRoute, useWidget } from "../widget-bridge";
+import { openRoute, useWidget, type WidgetToolCaller } from "../widget-bridge";
 import { Metric, WidgetHeader, WidgetStatus } from "../widget-ui";
 
 interface Mountain {
@@ -25,7 +25,12 @@ type Section = "routes" | "weather";
 type Detail = { section: "routes"; routes: Route[] } | { section: "weather"; weather: WeatherData };
 type Bridge = Parameters<typeof openRoute>[0];
 
-function Summit({ mountain, routeCount, app }: { mountain: Mountain; routeCount?: number; app: Bridge }) {
+function Summit({ mountain, routeCount, app, callTool }: {
+  mountain: Mountain;
+  routeCount?: number;
+  app: Bridge;
+  callTool?: WidgetToolCaller;
+}) {
   const [detail, setDetail] = useState<Detail>();
   const [pending, setPending] = useState<Section>();
   const [error, setError] = useState<string>();
@@ -44,14 +49,14 @@ function Summit({ mountain, routeCount, app }: { mountain: Mountain; routeCount?
   }, [detail]);
 
   async function load(section: Section) {
-    if (!app || pending) return;
+    if (!callTool || pending) return;
     setPending(section);
     setError(undefined);
     try {
-      const result = await app.callServerTool({
-        name: section === "routes" ? "get_mountain_routes" : "get_mountain_weather",
-        arguments: mountain.mountain_id != null ? { mountain_id: mountain.mountain_id } : { mountain_name: mountain.name },
-      });
+      const result = await callTool(
+        section === "routes" ? "get_mountain_routes" : "get_mountain_weather",
+        mountain.mountain_id != null ? { mountain_id: mountain.mountain_id } : { mountain_name: mountain.name },
+      );
       const data = result.structuredContent as { routes?: Route[]; weather?: WeatherData } | undefined;
       if (section === "weather" && data?.weather) {
         setDetail({ section, weather: withForecastDetails(data.weather, result._meta) });
@@ -94,9 +99,9 @@ function Summit({ mountain, routeCount, app }: { mountain: Mountain; routeCount?
             {mountain.nearby_towns && <Metric className="col-span-full" label="Nearby towns">{mountain.nearby_towns}</Metric>}
           </dl>
           <div className="widget-actions mt-4">
-            <Button ref={routesButton} className="widget-target" color="primary" disabled={!app || !!pending || routeCount === 0}
+            <Button ref={routesButton} className="widget-target" color="primary" disabled={!callTool || !!pending || routeCount === 0}
               onClick={() => void load("routes")}>View routes</Button>
-            <Button ref={forecastButton} className="widget-target" color="secondary" variant="outline" disabled={!app || !!pending}
+            <Button ref={forecastButton} className="widget-target" color="secondary" variant="outline" disabled={!callTool || !!pending}
               onClick={() => void load("weather")}>Check forecast</Button>
           </div>
           {pending && <p className="widget-muted mt-2 text-sm" role="status">{pending === "routes" ? "Loading routes…" : "Loading forecast…"}</p>}
@@ -108,11 +113,11 @@ function Summit({ mountain, routeCount, app }: { mountain: Mountain; routeCount?
 }
 
 function App() {
-  const { app, data, error, isLoading } = useWidget<ToolOutput>("Mountain Information");
+  const { app, callTool, data, error, isLoading } = useWidget<ToolOutput>("Mountain Information");
   if (error) return <WidgetStatus message={error} />;
   if (isLoading) return <WidgetStatus message="Loading summit details…" loading />;
   if (!data?.mountain) return <WidgetStatus message="No summit matched this search." />;
-  return <Summit key={data.mountain.mountain_id ?? data.mountain.name} mountain={data.mountain} routeCount={data.route_count} app={app} />;
+  return <Summit key={data.mountain.mountain_id ?? data.mountain.name} mountain={data.mountain} routeCount={data.route_count} app={app} callTool={callTool} />;
 }
 
 createRoot(document.getElementById("mountain-info-root")!).render(<App />);
