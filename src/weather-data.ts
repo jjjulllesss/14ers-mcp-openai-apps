@@ -49,7 +49,7 @@ function forecastPeriods(weather: WeatherData) {
 }
 
 export function forecastDays(weather: WeatherData) {
-  const dateOptions = { weekday: "long", month: "short", day: "numeric" } as const;
+  const dateOptions = { weekday: "short", month: "short", day: "numeric" } as const;
   let dateFormat: Intl.DateTimeFormat;
   try {
     dateFormat = new Intl.DateTimeFormat("en-US", { ...dateOptions, timeZone: weather.time_zone ?? "UTC" });

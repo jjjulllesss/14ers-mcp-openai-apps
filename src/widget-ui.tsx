@@ -1,7 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@openai/apps-sdk-ui/components/Button";
 import { ArrowLeft, ArrowRight } from "@openai/apps-sdk-ui/components/Icon";
-import { ShimmerText } from "@openai/apps-sdk-ui/components/ShimmerText";
 
 export function WidgetHeader({ title, subtitle, actions }: {
   title: string; subtitle?: ReactNode; actions?: ReactNode;
@@ -20,7 +19,7 @@ export function WidgetHeader({ title, subtitle, actions }: {
 export function WidgetStatus({ message, loading }: { message: string; loading?: boolean }) {
   return (
     <div className="widget-panel widget-status" role="status" aria-busy={loading}>
-      {loading ? <ShimmerText>{message}</ShimmerText> : message}
+      {loading ? <span className="widget-loading-text">{message}</span> : message}
     </div>
   );
 }

@@ -182,7 +182,7 @@ try {
  ${styles}
 </head>
 <body>
- <div id="${name}-root"><p role="status">Loading 14ers…</p></div>
+ <div id="${name}-root"><div class="widget-panel widget-status" role="status"><span class="widget-loading-text">Loading 14ers…</span></div></div>
  ${script}
 </body>
 </html>

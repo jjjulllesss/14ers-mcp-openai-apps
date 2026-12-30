@@ -104,7 +104,7 @@ function Summit({ mountain, routeCount, app, callTool }: {
             <Button ref={forecastButton} className="widget-target" color="secondary" variant="outline" disabled={!callTool || !!pending}
               onClick={() => void load("weather")}>Check forecast</Button>
           </div>
-          {pending && <p className="widget-muted mt-2 text-sm" role="status">{pending === "routes" ? "Loading routes…" : "Loading forecast…"}</p>}
+          {pending && <p className="mt-2 text-sm" role="status"><span className="widget-loading-text">{pending === "routes" ? "Loading routes…" : "Loading forecast…"}</span></p>}
           {error && <p className="mt-2 text-sm" role="status">{error}</p>}
         </div>
       </div>
