@@ -46,11 +46,12 @@ function wrapEntryPlugin(
 }
 
 const supabaseBase = "https://kxvaohpqmhdtptwnaoyb.supabase.co/storage/v1/object/public/widgets/";
+const inlineWidgets = process.argv.includes("--alpic");
 const alpicHost = process.env.ALPIC_HOST?.trim();
-if (process.argv.includes("--alpic") && !alpicHost) {
+if (inlineWidgets && !alpicHost) {
   throw new Error("ALPIC_HOST is required to build Alpic widget URLs.");
 }
-const configuredBase = process.argv.includes("--alpic")
+const configuredBase = inlineWidgets
   ? `https://${alpicHost}/assets/`
   : process.argv.includes("--supabase")
     ? supabaseBase
@@ -166,17 +167,23 @@ try {
     const js = assetsByOutput.get(`${name}.js`);
     const css = assetsByOutput.get(`${name}.css`);
     if (!js || !css) throw new Error(`Missing built assets for ${name}.`);
+    const styles = inlineWidgets
+      ? `<style>${fs.readFileSync(path.join(stagingDir, css.filename), "utf8").replace(/<\/style/gi, "<\\/style")}</style>`
+      : `<link rel="stylesheet" href="${new URL(css.filename, baseUrl)}" integrity="${css.integrity}" crossorigin="anonymous">`;
+    const script = inlineWidgets
+      ? `<script type="module">${fs.readFileSync(path.join(stagingDir, js.filename), "utf8").replace(/<\/script/gi, "<\\/script")}</script>`
+      : `<script type="module" src="${new URL(js.filename, baseUrl)}" integrity="${js.integrity}" crossorigin="anonymous"></script>`;
     const html = `<!doctype html>
 <html lang="en">
 <head>
  <meta charset="utf-8">
  <meta name="viewport" content="width=device-width, initial-scale=1">
  <meta name="mcp-app-assets" content="${baseUrl.origin}">
- <script type="module" src="${new URL(js.filename, baseUrl)}" integrity="${js.integrity}" crossorigin="anonymous"></script>
- <link rel="stylesheet" href="${new URL(css.filename, baseUrl)}" integrity="${css.integrity}" crossorigin="anonymous">
+ ${styles}
 </head>
 <body>
- <div id="${name}-root"></div>
+ <div id="${name}-root"><p role="status">Loading 14ers…</p></div>
+ ${script}
 </body>
 </html>
 `;

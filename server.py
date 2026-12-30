@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from functools import lru_cache
+from functools import cached_property, lru_cache
+from hashlib import sha256
 from pathlib import Path
 from time import monotonic
 from typing import Awaitable, Callable, Dict, List, Tuple, Optional, Any, Literal
@@ -42,6 +43,13 @@ class MountainsWidget:
     @property
     def html(self) -> str:
         return _load_widget_html(self.component)
+
+    @cached_property
+    def resource_uri(self) -> str:
+        if '<script type="module">' not in self.html:
+            return self.template_uri
+        version = sha256(self.html.encode("utf-8")).hexdigest()[:20]
+        return f"{self.template_uri}?v={version}"
 
     @property
     def mime_type(self) -> str:
@@ -488,7 +496,7 @@ def _resource_description(widget: MountainsWidget) -> str:
 
 def _tool_meta(widget: MountainsWidget) -> Dict[str, Any]:
     meta = {
-        "openai/outputTemplate": widget.template_uri,
+        "openai/outputTemplate": widget.resource_uri,
         "openai/toolInvocation/invoking": widget.invoking,
         "openai/toolInvocation/invoked": widget.invoked,
     }
@@ -496,7 +504,7 @@ def _tool_meta(widget: MountainsWidget) -> Dict[str, Any]:
         meta["openai/widgetAccessible"] = True
     if widget.mime_type == MCP_APP_MIME_TYPE:
         audiences = ["model", "app"] if widget.callable_from_widget else ["model"]
-        meta["ui"] = {"resourceUri": widget.template_uri, "visibility": audiences}
+        meta["ui"] = {"resourceUri": widget.resource_uri, "visibility": audiences}
     return meta
 
 
@@ -516,6 +524,7 @@ def _resource_meta(widget: MountainsWidget, html: str) -> Dict[str, Any]:
             "availableDisplayModes": list(widget.display_modes),
         },
         "openai/widgetDescription": widget.description,
+        "openai/widgetDomain": domain,
         "openai/widgetCSP": {"connect_domains": [], "resource_domains": sorted(origins)},
         "openai/ui": {"availableDisplayModes": list(widget.display_modes)},
     }
@@ -1319,7 +1328,7 @@ async def _list_resources(
             types.Resource(
                 name=view.title,
                 title=view.title,
-                uri=view.template_uri,
+                uri=view.resource_uri,
                 description=_resource_description(view),
                 mime_type=view.mime_type,
                 meta={},
@@ -1334,9 +1343,11 @@ async def _list_resources(
 async def _handle_read_resource(
     _context: ServerRequestContext, params: types.ReadResourceRequestParams,
 ) -> types.ReadResourceResult:
-    view = WIDGETS_BY_URI.get(str(params.uri))
-    if view is None:
-        raise MCPError(types.ErrorData(code=types.INVALID_PARAMS, message="Unknown resource"))
+    uri = str(params.uri)
+    template_uri, _, _ = uri.partition("?")
+    view = WIDGETS_BY_URI.get(template_uri)
+    if view is None or uri not in (view.template_uri, view.resource_uri):
+        raise MCPError(types.INVALID_PARAMS, "Unknown resource")
     html = view.html
     return types.ReadResourceResult(
         contents=[types.TextResourceContents(

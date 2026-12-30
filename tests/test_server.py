@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import os
 from unittest import IsolatedAsyncioTestCase
@@ -5,7 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 from jsonschema import validate
-from mcp import types
+from mcp import MCPError, types
 
 import server
 
@@ -16,6 +17,28 @@ ROUTE = ("Test Peak", "Test Ridge", "Class 1", 8.0, 3000, "Sawatch", False, None
 
 
 class ServerContractTest(IsolatedAsyncioTestCase):
+    async def test_inline_widget_uri_tracks_html_and_allows_legacy_reads(self):
+        html = '<meta name="mcp-app-assets" content="https://14ers.alpic.live"><script type="module">/* widget */</script>'
+        widget = replace(server.widget)
+        with (
+            patch.object(server, "_load_widget_html", return_value=html) as load_html,
+            patch.dict(server.WIDGETS_BY_URI, {widget.template_uri: widget}),
+        ):
+            meta = server._tool_meta(widget)
+            uri = meta["ui"]["resourceUri"]
+            self.assertEqual(meta["openai/outputTemplate"], uri)
+            self.assertTrue(uri.startswith(f"{widget.template_uri}?v="))
+            for requested in (uri, widget.template_uri):
+                result = await server._handle_read_resource(None, types.ReadResourceRequestParams(uri=requested))
+                resource = result.contents[0]
+                self.assertEqual(str(resource.uri), requested)
+                self.assertEqual(resource.text, html)
+                self.assertEqual(resource.meta["openai/widgetDomain"], resource.meta["ui"]["domain"])
+            with self.assertRaises(MCPError):
+                await server._handle_read_resource(None, types.ReadResourceRequestParams(uri=f"{widget.template_uri}?v=unknown"))
+            load_html.return_value = html + "\n"
+            self.assertNotEqual(replace(widget).resource_uri, uri)
+
     async def test_insights_are_optional_and_keep_existing_tool_meta(self):
         args = {"mountain_id": 42}
         meta = {"openai/outputTemplate": "ui://test"}

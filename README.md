@@ -142,8 +142,9 @@ dashboard.
 Alpic's Git integration deploys the branch assigned to each environment. Use
 this path for changes whose checked-in HTML already points to published
 bundles. For a release with new widget assets, the CLI path below packages the
-frontend and Python server together. It serves the generated JS and CSS under
-Alpic's `/assets`. Supabase still serves the database and mountain images.
+frontend and Python server together. MCP serves the JS and CSS inside each
+widget's HTML so startup needs no separate asset requests. Each HTML revision
+gets its own resource URI. Supabase still serves the database and mountain images.
 
 With Node and the locked pnpm dependencies installed, run:
 
@@ -169,8 +170,8 @@ uv run --frozen python scripts/check-preview.py \
   https://14ers-mcp-openai-app-0ed13284.alpic.live/mcp --alpic-assets --weather
 ```
 
-The check exercises four MCP schemas and widgets, verifies asset integrity and
-CORS, and calls the database and NWS. For a Git-triggered build that still
+The check exercises four MCP schemas and widgets, verifies their inline content
+or external asset integrity and CORS, and calls the database and NWS. For a Git-triggered build that still
 references Supabase bundles, omit `--alpic-assets`.
 
 The MCP SDK 2.x migration branch supports both protocol revisions with
