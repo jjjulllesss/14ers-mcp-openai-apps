@@ -62,6 +62,7 @@ ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 MCP_APP_MIME_TYPE = "text/html;profile=mcp-app"
 LEGACY_WIDGET_MIME_TYPE = "text/html+skybridge"
 WIDGET_ASSET_ORIGIN = re.compile(r'<meta name="mcp-app-assets" content="([^"]+)">')
+WIDGET_VERSION_QUERY = re.compile(r"v=[a-f0-9]{20}")
 SUPABASE_ORIGIN = "https://kxvaohpqmhdtptwnaoyb.supabase.co"
 LOGGER = logging.getLogger(__name__)
 
@@ -1344,9 +1345,10 @@ async def _handle_read_resource(
     _context: ServerRequestContext, params: types.ReadResourceRequestParams,
 ) -> types.ReadResourceResult:
     uri = str(params.uri)
-    template_uri, _, _ = uri.partition("?")
+    template_uri, separator, version = uri.partition("?")
     view = WIDGETS_BY_URI.get(template_uri)
-    if view is None or uri not in (view.template_uri, view.resource_uri):
+    # Keep previously advertised versions readable while cached tool metadata rolls forward.
+    if view is None or (separator and not WIDGET_VERSION_QUERY.fullmatch(version)):
         raise MCPError(types.INVALID_PARAMS, "Unknown resource")
     html = view.html
     return types.ReadResourceResult(

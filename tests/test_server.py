@@ -28,7 +28,8 @@ class ServerContractTest(IsolatedAsyncioTestCase):
             uri = meta["ui"]["resourceUri"]
             self.assertEqual(meta["openai/outputTemplate"], uri)
             self.assertTrue(uri.startswith(f"{widget.template_uri}?v="))
-            for requested in (uri, widget.template_uri):
+            older_uri = f"{widget.template_uri}?v={'a' * 20}"
+            for requested in (uri, widget.template_uri, older_uri):
                 result = await server._handle_read_resource(None, types.ReadResourceRequestParams(uri=requested))
                 resource = result.contents[0]
                 self.assertEqual(str(resource.uri), requested)
