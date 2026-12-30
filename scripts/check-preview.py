@@ -19,6 +19,8 @@ class WidgetAssets(HTMLParser):
     def __init__(self):
         super().__init__()
         self.entries = {}
+        self.inline = {}
+        self.inline_tag = None
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
@@ -26,6 +28,16 @@ class WidgetAssets(HTMLParser):
             self.entries[attrs["src"]] = attrs.get("integrity")
         if tag == "link" and attrs.get("rel") == "stylesheet":
             self.entries[attrs["href"]] = attrs.get("integrity")
+        if tag == "style" or (tag == "script" and attrs.get("type") == "module" and "src" not in attrs):
+            self.inline_tag = tag
+
+    def handle_data(self, data):
+        if self.inline_tag:
+            self.inline.setdefault(self.inline_tag, []).append(data)
+
+    def handle_endtag(self, tag):
+        if self.inline_tag == tag:
+            self.inline_tag = None
 
 
 class CheckReport:
@@ -88,7 +100,15 @@ async def check(endpoint, require_alpic_assets, check_weather, protocol, alpic_o
                 assert widget.mime_type == "text/html;profile=mcp-app", name
                 parser = WidgetAssets()
                 parser.feed(widget.text)
-                assert len(parser.entries) == 2, f"{name} missing JS/CSS."
+                if parser.inline:
+                    assert not parser.entries, f"{name} has external bootstrap assets."
+                    assert parser.inline.keys() == {"script", "style"}, f"{name} missing inline JS/CSS."
+                    assert all("".join(parts).strip() for parts in parser.inline.values()), name
+                    digest = hashlib.sha256(widget.text.encode("utf-8")).hexdigest()[:20]
+                    assert str(widget.uri).endswith(f"?v={digest}"), f"{name} stale widget URI."
+                    assert tool.meta["openai/outputTemplate"] == str(widget.uri), name
+                else:
+                    assert len(parser.entries) == 2, f"{name} missing JS/CSS."
                 for url, integrity in parser.entries.items():
                     asset_url = urlsplit(url)
                     assert asset_url.scheme == "https" and not asset_url.username, name
@@ -177,7 +197,7 @@ async def verify_ids(client):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("endpoint", help="HTTPS /mcp endpoint")
-    parser.add_argument("--alpic-assets", action="store_true", help="Require same-host /assets URLs")
+    parser.add_argument("--alpic-assets", action="store_true", help="Require inline widgets or same-host /assets URLs")
     parser.add_argument("--weather", action="store_true", help="Also make a live NWS forecast call")
     parser.add_argument("--protocol", choices=("auto", "legacy", "2026-07-28"), default="auto")
     parser.add_argument(
